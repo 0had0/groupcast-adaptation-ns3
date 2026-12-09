@@ -164,6 +164,35 @@ class MansouriCollector
     std::map<uint64_t, std::pair<double, uint32_t>> meanCbrBySlot; // slot -> (sumCbr, count)
     uint64_t totalTxInMeas{0};
     uint64_t totalDccDropsInMeas{0};
+    uint64_t reevalTriggersInMeas{0};
+    uint64_t reevalReplacedInMeas{0};
+    uint64_t preemptTriggersInMeas{0};
+    uint64_t preemptReplacedInMeas{0};
+
+    void OnReEvalReport(const NrSlUeMac::ReEvalReport& rep)
+    {
+        const double tSec = Simulator::Now().GetSeconds();
+        if (tSec < measStartSec || tSec > measEndSec)
+        {
+            return;
+        }
+        if (rep.triggerKind == NrSlUeMac::REEVAL_NOT_SIGNALLED)
+        {
+            ++reevalTriggersInMeas;
+            if (rep.replaced)
+            {
+                ++reevalReplacedInMeas;
+            }
+        }
+        else if (rep.triggerKind == NrSlUeMac::REEVAL_PREEMPTION)
+        {
+            ++preemptTriggersInMeas;
+            if (rep.replaced)
+            {
+                ++preemptReplacedInMeas;
+            }
+        }
+    }
 
     void Init()
     {
@@ -349,6 +378,7 @@ main(int argc, char* argv[])
     bool enableSensing = true;
     bool enableDcc = false;
     bool enableReEval = false;
+    bool enablePreEmpt = false;
     double cbrRssiThresDbm = -94.0;
     double rsrpThresDbm = -110.0;
     double txPowerDbm = 23.0;
@@ -371,7 +401,8 @@ main(int argc, char* argv[])
     cmd.AddValue("numUEs", "Number of vehicles/UEs", numUEs);
     cmd.AddValue("enableSensing", "Enable sensing-based Mode 2 (false=Random)", enableSensing);
     cmd.AddValue("enableDcc", "Enable TS 38.214 cl. 8.1.6 packet-drop DCC", enableDcc);
-    cmd.AddValue("enableReEval", "Enable Mode 2 re-evaluation (optional)", enableReEval);
+    cmd.AddValue("enableReEval", "Enable Mode 2 re-evaluation (TS 38.214 cl. 8.1.4)", enableReEval);
+    cmd.AddValue("enablePreEmpt", "Enable Mode 2 pre-emption (TS 38.214 cl. 8.1.4)", enablePreEmpt);
     cmd.AddValue("cbrRssiThresDbm", "SL-RSSI busy threshold for SL-CBR (dBm)", cbrRssiThresDbm);
     cmd.AddValue("rsrpThresDbm", "Initial SL-RSRP exclusion threshold (dBm)", rsrpThresDbm);
     cmd.AddValue("txPowerDbm", "UE TX power (dBm)", txPowerDbm);
@@ -478,7 +509,7 @@ main(int argc, char* argv[])
     nrHelper->SetUeMacAttribute("SlThresPsschRsrp", IntegerValue(static_cast<int>(rsrpThresDbm)));
     nrHelper->SetUeMacAttribute("ResourcePercentage", UintegerValue(20));
     nrHelper->SetUeMacAttribute("EnableReEvaluation", BooleanValue(enableReEval));
-    nrHelper->SetUeMacAttribute("EnablePreEmption", BooleanValue(false));
+    nrHelper->SetUeMacAttribute("EnablePreEmption", BooleanValue(enablePreEmpt));
     nrHelper->SetUeMacAttribute("UseTxRntiAsRxSrcL2Id", BooleanValue(true));
     nrHelper->SetUeMacAttribute("EnableCbrMeasurement", BooleanValue(true));
     nrHelper->SetUeMacAttribute("EnableDcc", BooleanValue(enableDcc));
@@ -661,6 +692,9 @@ main(int argc, char* argv[])
                 },
                 &collector,
                 u));
+        mac->TraceConnectWithoutContext(
+            "ReEvaluationTrace",
+            MakeCallback(&MansouriCollector::OnReEvalReport, &collector));
         spec->TraceConnectWithoutContext(
             "RxPsschTraceUe",
             MakeBoundCallback(
@@ -742,19 +776,25 @@ main(int argc, char* argv[])
 
     {
         std::ofstream f(outDir + "/" + runTag + "_summary.csv");
-        f << "run_tag,num_ues,enable_sensing,enable_dcc,sim_time_s,total_tx,dcc_drops,avg_cbr,"
-             "pdr_100m,pdr_200m,pdr_300m,pdr_400m\n";
+        f << "run_tag,num_ues,enable_sensing,enable_dcc,enable_reeval,enable_preempt,sim_time_s,"
+             "total_tx,dcc_drops,reeval_triggers,reeval_replaced,preempt_triggers,preempt_replaced,"
+             "avg_cbr,pdr_100m,pdr_200m,pdr_300m,pdr_400m\n";
         f << runTag << "," << numUEs << "," << enableSensing << "," << enableDcc << ","
-          << simTimeSec << "," << collector.totalTxInMeas << "," << collector.totalDccDropsInMeas
-          << "," << std::fixed << std::setprecision(6) << avgCbr << "," << binPdr(100.0) << ","
+          << enableReEval << "," << enablePreEmpt << "," << simTimeSec << ","
+          << collector.totalTxInMeas << "," << collector.totalDccDropsInMeas << ","
+          << collector.reevalTriggersInMeas << "," << collector.reevalReplacedInMeas << ","
+          << collector.preemptTriggersInMeas << "," << collector.preemptReplacedInMeas << ","
+          << std::fixed << std::setprecision(6) << avgCbr << "," << binPdr(100.0) << ","
           << binPdr(200.0) << "," << binPdr(300.0) << "," << binPdr(400.0) << "\n";
     }
 
     std::cout << "SUMMARY " << runTag << ": UEs=" << numUEs << " sensing=" << enableSensing
-              << " dcc=" << enableDcc << " tx=" << collector.totalTxInMeas
-              << " drops=" << collector.totalDccDropsInMeas << " avgCBR=" << std::fixed
-              << std::setprecision(3) << avgCbr << " PDR@100/200/300/400m="
-              << binPdr(100.0) << "/" << binPdr(200.0) << "/" << binPdr(300.0) << "/"
-              << binPdr(400.0) << std::endl;
+              << " dcc=" << enableDcc << " reeval=" << enableReEval << " preempt=" << enablePreEmpt
+              << " tx=" << collector.totalTxInMeas << " drops=" << collector.totalDccDropsInMeas
+              << " reeval(trig/repl)=" << collector.reevalTriggersInMeas << "/"
+              << collector.reevalReplacedInMeas << " preempt=" << collector.preemptTriggersInMeas
+              << " avgCBR=" << std::fixed << std::setprecision(3) << avgCbr
+              << " PDR@100/200/300/400m=" << binPdr(100.0) << "/" << binPdr(200.0) << "/"
+              << binPdr(300.0) << "/" << binPdr(400.0) << std::endl;
     return 0;
 }
