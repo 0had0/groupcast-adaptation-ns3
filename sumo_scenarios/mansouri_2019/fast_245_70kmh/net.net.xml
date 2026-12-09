@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-12-09T22:58:30.517482+01:00 by Eclipse SUMO netconvert v1_26_0+1305-4fc6bb35f49
+<netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
+
+    <input>
+        <node-files value="/Users/hadih/Documents/psfch-dcc-release/groupcast-adaptation-ns3/sumo_scenarios/mansouri_2019/fast_245_70kmh/nodes.nod.xml"/>
+        <edge-files value="/Users/hadih/Documents/psfch-dcc-release/groupcast-adaptation-ns3/sumo_scenarios/mansouri_2019/fast_245_70kmh/edges.edg.xml"/>
+        <connection-files value="/Users/hadih/Documents/psfch-dcc-release/groupcast-adaptation-ns3/sumo_scenarios/mansouri_2019/fast_245_70kmh/conns.con.xml"/>
+    </input>
+
+    <output>
+        <output-file value="/Users/hadih/Documents/psfch-dcc-release/groupcast-adaptation-ns3/sumo_scenarios/mansouri_2019/fast_245_70kmh/net.net.xml"/>
+    </output>
+
+    <junctions>
+        <no-turnarounds value="false"/>
+        <junctions.limit-turn-speed value="-1"/>
+    </junctions>
+
+    <report>
+        <no-warnings value="true"/>
+    </report>
+
+</netconvertConfiguration>
+-->
+
+<net version="1.20" junctionCornerDetail="5" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+
+    <location netOffset="0.00,0.00" convBoundary="0.00,0.00,2000.00,0.00" origBoundary="0.00,0.00,2000.00,0.00" projParameter="!"/>
+
+    <edge id=":nE_0" function="internal">
+        <lane id=":nE_0_0" index="0" speed="19.44" length="15.33" width="3.50" shape="2000.00,-8.75 2006.56,-4.38 2008.75,0.00 2006.56,4.38 2000.00,8.75"/>
+        <lane id=":nE_0_1" index="1" speed="19.44" length="15.33" width="3.50" shape="2000.00,-5.25 2003.94,-2.62 2005.25,0.00 2003.94,2.62 2000.00,5.25"/>
+        <lane id=":nE_0_2" index="2" speed="19.44" length="15.33" width="3.50" shape="2000.00,-1.75 2001.31,-0.88 2001.75,0.00 2001.31,0.88 2000.00,1.75"/>
+    </edge>
+    <edge id=":nW_0" function="internal">
+        <lane id=":nW_0_0" index="0" speed="19.44" length="15.33" width="3.50" shape="-0.00,8.75 -6.56,4.38 -8.75,0.00 -6.56,-4.38 -0.00,-8.75"/>
+        <lane id=":nW_0_1" index="1" speed="19.44" length="15.33" width="3.50" shape="-0.00,5.25 -3.94,2.62 -5.25,0.00 -3.94,-2.62 -0.00,-5.25"/>
+        <lane id=":nW_0_2" index="2" speed="19.44" length="15.33" width="3.50" shape="-0.00,1.75 -1.31,0.88 -1.75,0.00 -1.31,-0.88 -0.00,-1.75"/>
+    </edge>
+
+    <edge id="e_east" from="nW" to="nE" priority="-1">
+        <lane id="e_east_0" index="0" speed="19.44" length="2000.00" width="3.50" shape="-0.00,-8.75 2000.00,-8.75"/>
+        <lane id="e_east_1" index="1" speed="19.44" length="2000.00" width="3.50" shape="-0.00,-5.25 2000.00,-5.25"/>
+        <lane id="e_east_2" index="2" speed="19.44" length="2000.00" width="3.50" shape="-0.00,-1.75 2000.00,-1.75"/>
+    </edge>
+    <edge id="e_west" from="nE" to="nW" priority="-1">
+        <lane id="e_west_0" index="0" speed="19.44" length="2000.00" width="3.50" shape="2000.00,8.75 -0.00,8.75"/>
+        <lane id="e_west_1" index="1" speed="19.44" length="2000.00" width="3.50" shape="2000.00,5.25 -0.00,5.25"/>
+        <lane id="e_west_2" index="2" speed="19.44" length="2000.00" width="3.50" shape="2000.00,1.75 -0.00,1.75"/>
+    </edge>
+
+    <junction id="nE" type="unregulated" x="2000.00" y="0.00" incLanes="e_east_0 e_east_1 e_east_2" intLanes=":nE_0_0 :nE_0_1 :nE_0_2" shape="2000.00,0.00 2000.00,-10.50 2000.00,0.00"/>
+    <junction id="nW" type="unregulated" x="0.00" y="0.00" incLanes="e_west_0 e_west_1 e_west_2" intLanes=":nW_0_0 :nW_0_1 :nW_0_2" shape="-0.00,0.00 -0.00,10.50 -0.00,0.00"/>
+
+    <connection from="e_east" to="e_west" fromLane="0" toLane="0" via=":nE_0_0" dir="t" state="M"/>
+    <connection from="e_east" to="e_west" fromLane="1" toLane="1" via=":nE_0_1" dir="t" state="M"/>
+    <connection from="e_east" to="e_west" fromLane="2" toLane="2" via=":nE_0_2" dir="t" state="M"/>
+    <connection from="e_west" to="e_east" fromLane="0" toLane="0" via=":nW_0_0" dir="t" state="M"/>
+    <connection from="e_west" to="e_east" fromLane="1" toLane="1" via=":nW_0_1" dir="t" state="M"/>
+    <connection from="e_west" to="e_east" fromLane="2" toLane="2" via=":nW_0_2" dir="t" state="M"/>
+
+    <connection from=":nE_0" to="e_west" fromLane="0" toLane="0" dir="t" state="M"/>
+    <connection from=":nE_0" to="e_west" fromLane="1" toLane="1" dir="t" state="M"/>
+    <connection from=":nE_0" to="e_west" fromLane="2" toLane="2" dir="t" state="M"/>
+    <connection from=":nW_0" to="e_east" fromLane="0" toLane="0" dir="t" state="M"/>
+    <connection from=":nW_0" to="e_east" fromLane="1" toLane="1" dir="t" state="M"/>
+    <connection from=":nW_0" to="e_east" fromLane="2" toLane="2" dir="t" state="M"/>
+
+</net>
