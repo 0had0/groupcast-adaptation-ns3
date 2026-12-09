@@ -1,0 +1,36 @@
+diff --git a/src/lte/model/lte-rrc-sap.cc b/src/lte/model/lte-rrc-sap.cc
+index df4c35a8c..660ead67f 100644
+--- a/src/lte/model/lte-rrc-sap.cc
++++ b/src/lte/model/lte-rrc-sap.cc
+@@ -417,6 +417,9 @@ LteRrcSap::GetNrSlSubChSizeValue(const LteRrcSap::SlSubchannelSize& subChSize)
+     case SlSubchannelSize::N10:
+         subChSizeInt = 10;
+         break;
++    case SlSubchannelSize::N12:
++        subChSizeInt = 12;
++        break;
+     case SlSubchannelSize::N15:
+         subChSizeInt = 15;
+         break;
+@@ -452,6 +455,9 @@ LteRrcSap::GetNrSlSubChSizeEnum(uint16_t subChSize)
+     case 10:
+         slSubchannelSizeEnum.numPrbs = SlSubchannelSize::N10;
+         break;
++    case 12:
++        slSubchannelSizeEnum.numPrbs = SlSubchannelSize::N12;
++        break;
+     case 15:
+         slSubchannelSizeEnum.numPrbs = SlSubchannelSize::N15;
+         break;
+diff --git a/src/lte/model/lte-rrc-sap.h b/src/lte/model/lte-rrc-sap.h
+index bf0ecdd16..f87df5ed3 100644
+--- a/src/lte/model/lte-rrc-sap.h
++++ b/src/lte/model/lte-rrc-sap.h
+@@ -1094,6 +1094,7 @@ class LteRrcSap
+         enum
+         {
+             N10,
++            N12,
+             N15,
+             N20,
+             N25,
