@@ -540,7 +540,7 @@ index 19f6c903..250a6ccc 100644
       * \brief Get the number of available HARQ process IDs
       * \return The number of available HARQ process IDs
 diff --git a/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc b/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
-index 18b4e5a3..49b3204a 100644
+index 18b4e5a3..cf94be2f 100644
 --- a/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 +++ b/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 @@ -16,6 +16,7 @@
@@ -1285,7 +1285,7 @@ index 18b4e5a3..49b3204a 100644
      auto firstElementIt = txOpps.cbegin();
      auto lastElementIt = std::prev(txOpps.cend(), 1);
      if (resourceInfo.sfn == (*firstElementIt).sfn || resourceInfo.sfn == (*lastElementIt).sfn)
-@@ -1984,4 +2341,800 @@ NrSlUeMacSchedulerFixedMcs::GetMacHarq(void) const
+@@ -1984,4 +2341,810 @@ NrSlUeMacSchedulerFixedMcs::GetMacHarq(void) const
      return m_nrSlUeMacHarq;
  }
  
@@ -1340,6 +1340,16 @@ index 18b4e5a3..49b3204a 100644
 +        }
 +        grant.slotAllocations = std::move(updated);
 +    }
++}
++
++void
++NrSlUeMacSchedulerFixedMcs::NotifyDccGrantBreak(const SfnSf& sfn,
++                                                uint32_t dstL2Id,
++                                                uint8_t harqId)
++{
++    NS_LOG_FUNCTION(this << sfn << dstL2Id << +harqId);
++    EraseUnpublishedGrantsByHarqId(dstL2Id, harqId);
++    ReleaseOrDeferHarqProcess(sfn, dstL2Id, harqId);
 +}
 +
 +void
@@ -2087,7 +2097,7 @@ index 18b4e5a3..49b3204a 100644
 +
  } // namespace ns3
 diff --git a/model/nr-sl-ue-mac-scheduler-fixed-mcs.h b/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
-index 80a0473c..aed1fa19 100644
+index 80a0473c..3b9f7e9b 100644
 --- a/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
 +++ b/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
 @@ -31,6 +31,7 @@ struct AllocationInfo
@@ -2098,7 +2108,7 @@ index 80a0473c..aed1fa19 100644
  };
  
  /**
-@@ -72,6 +73,42 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
+@@ -72,6 +73,43 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
  
      void DoNotifyNrSlRlcPduDequeue(uint32_t dstL2Id, uint8_t lcId, uint32_t size) override;
  
@@ -2107,6 +2117,7 @@ index 80a0473c..aed1fa19 100644
 +                                      const SfnSf& txSfn,
 +                                      Time rri,
 +                                      const std::vector<SfnSf>& explicitFutureSlots) override;
++    void NotifyDccGrantBreak(const SfnSf& sfn, uint32_t dstL2Id, uint8_t harqId) override;
 +
 +    /**
 +     * \brief Check unpublished (m_grantInfo) and published (MAC m_slGrants) slots at sfn + T3
@@ -2141,7 +2152,7 @@ index 80a0473c..aed1fa19 100644
      /**
       * \brief Perform the Tx resource (re-)selection check for the given destination and logical
       * channel
-@@ -82,6 +119,60 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
+@@ -82,6 +120,60 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
       * \return True if the LC passes the check, false otherwise
       */
      bool TxResourceReselectionCheck(const SfnSf& sfn, uint32_t dstL2Id, uint8_t lcId);
@@ -2202,7 +2213,7 @@ index 80a0473c..aed1fa19 100644
      /**
       * \brief Select the destinations and logical channels that need scheduling
       *
-@@ -543,6 +634,9 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
+@@ -543,6 +635,9 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
  
      bool m_prioToSps{true}; //!< Flag to give scheduling priority to logical channels that are
                              //!< configured with SPS in case of priority tie
@@ -2256,7 +2267,7 @@ index b38f786b..4d7a2ad8 100644
      /**
       * \brief Get the LC cast type
 diff --git a/model/nr-sl-ue-mac-scheduler.cc b/model/nr-sl-ue-mac-scheduler.cc
-index 724a3150..dbd857ee 100644
+index 724a3150..2d9b243e 100644
 --- a/model/nr-sl-ue-mac-scheduler.cc
 +++ b/model/nr-sl-ue-mac-scheduler.cc
 @@ -36,7 +36,22 @@ NrSlUeMacScheduler::GetTypeId()
@@ -2300,7 +2311,7 @@ index 724a3150..dbd857ee 100644
  void
  NrSlUeMacScheduler::SetNrSlUeMac(Ptr<NrSlUeMac> ueMac)
  {
-@@ -130,4 +155,30 @@ NrSlUeMacScheduler::NotifyGrantPublished(const struct NrSlUeMac::NrSlGrant& gran
+@@ -130,4 +155,37 @@ NrSlUeMacScheduler::NotifyGrantPublished(const struct NrSlUeMac::NrSlGrant& gran
      m_grantPublishedTrace(grant, m_ueMac->GetPsfchPeriod());
  }
  
@@ -2330,12 +2341,19 @@ index 724a3150..dbd857ee 100644
 +    m_spsLatencyMisfitTrace(dstL2Id, lcId, expectedDelay, pdb);
 +}
 +
++void
++NrSlUeMacScheduler::NotifyDccGrantBreak(const SfnSf& /*sfn*/,
++                                        uint32_t /*dstL2Id*/,
++                                        uint8_t /*harqId*/)
++{
++}
++
  } // namespace ns3
 diff --git a/model/nr-sl-ue-mac-scheduler.h b/model/nr-sl-ue-mac-scheduler.h
-index 1c987513..70d82476 100644
+index 1c987513..0892f16a 100644
 --- a/model/nr-sl-ue-mac-scheduler.h
 +++ b/model/nr-sl-ue-mac-scheduler.h
-@@ -157,6 +157,16 @@ class NrSlUeMacScheduler : public Object
+@@ -157,6 +157,21 @@ class NrSlUeMacScheduler : public Object
       */
      void NotifyNrSlRlcPduDequeue(uint32_t dstL2Id, uint8_t lcId, uint32_t size);
  
@@ -2348,11 +2366,16 @@ index 1c987513..70d82476 100644
 +                                              const SfnSf& txSfn,
 +                                              Time rri,
 +                                              const std::vector<SfnSf>& explicitFutureSlots);
++    /**
++     * \brief Force RC = 0 (grant break) on a DCC-dropped SPS grant so the next packet
++     *        triggers fresh sensing-based resource selection (Mansouri 2019 Sec. VIII).
++     */
++    virtual void NotifyDccGrantBreak(const SfnSf& sfn, uint32_t dstL2Id, uint8_t harqId);
 +
      /**
       * TracedCallback signature for report on grant creation
       * \param [in] grant grant information
-@@ -172,6 +182,37 @@ class NrSlUeMacScheduler : public Object
+@@ -172,6 +187,37 @@ class NrSlUeMacScheduler : public Object
      typedef void (*GrantPublishedTracedCallback)(const struct NrSlUeMac::NrSlGrant& grant,
                                                   uint16_t psfchPeriod);
  
@@ -2390,7 +2413,7 @@ index 1c987513..70d82476 100644
    protected:
      void DoDispose() override;
  
-@@ -187,6 +228,26 @@ class NrSlUeMacScheduler : public Object
+@@ -187,6 +233,26 @@ class NrSlUeMacScheduler : public Object
       */
      void NotifyGrantPublished(const struct NrSlUeMac::NrSlGrant& grant) const;
  
@@ -2417,7 +2440,7 @@ index 1c987513..70d82476 100644
    private:
      // Implementation of SCHED API primitives for NR Sidelink
      /**
-@@ -238,6 +299,15 @@ class NrSlUeMacScheduler : public Object
+@@ -238,6 +304,15 @@ class NrSlUeMacScheduler : public Object
  
      TracedCallback<const struct NrSlUeMac::NrSlGrant&, uint16_t>
          m_grantPublishedTrace; //!< Trace source for grant publishing
@@ -2434,7 +2457,7 @@ index 1c987513..70d82476 100644
  
  } // namespace ns3
 diff --git a/model/nr-sl-ue-mac.cc b/model/nr-sl-ue-mac.cc
-index 57e4cf29..08bcd13b 100644
+index 57e4cf29..c0c58c9a 100644
 --- a/model/nr-sl-ue-mac.cc
 +++ b/model/nr-sl-ue-mac.cc
 @@ -31,10 +31,14 @@
@@ -2547,7 +2570,7 @@ index 57e4cf29..08bcd13b 100644
              .AddTraceSource("SlPsschScheduling",
                              "Information regarding NR SL PSSCH UE scheduling",
                              MakeTraceSourceAccessor(&NrSlUeMac::m_slPsschScheduling),
-@@ -131,7 +216,127 @@ NrSlUeMac::GetTypeId()
+@@ -131,7 +216,136 @@ NrSlUeMac::GetTypeId()
              .AddTraceSource("SensingAlgorithm",
                              "Candidates selected by the mode 2 sensing algorithm",
                              MakeTraceSourceAccessor(&NrSlUeMac::m_tracedSensingAlgorithm),
@@ -2659,10 +2682,19 @@ index 57e4cf29..08bcd13b 100644
 +                          UintegerValue(100),
 +                          MakeUintegerAccessor(&NrSlUeMac::m_dccCbrReportPeriodSlots),
 +                          MakeUintegerChecker<uint32_t>())
++            .AddAttribute("DccDropMode",
++                          "DCC packet-drop action: 0 = SilentSkip (keep SPS RC), 1 = ForceRcZero (grant break)",
++                          UintegerValue(0),
++                          MakeUintegerAccessor(&NrSlUeMac::m_dccDropMode),
++                          MakeUintegerChecker<uint8_t>(0, 1))
 +            .AddTraceSource("SlCbrTrace",
 +                            "Fired periodically and on DCC check: (rnti, slotNorm, cbr, cr, crLimit, dropped)",
 +                            MakeTraceSourceAccessor(&NrSlUeMac::m_slCbrTrace),
 +                            "ns3::NrSlUeMac::SlCbrTracedCallback")
++            .AddTraceSource("SlDccDropTrace",
++                            "Fired on every DCC drop: (rnti, slotNorm, subChStart, subChLen, forcedRcZero)",
++                            MakeTraceSourceAccessor(&NrSlUeMac::m_slDccDropTrace),
++                            "ns3::NrSlUeMac::SlDccDropTracedCallback")
 +            .AddTraceSource("ReEvaluationTrace",
 +                            "Reports triggered or custom Mode 2 m - T3 re-evaluation/pre-emption "
 +                            "events and their resolution",
@@ -2676,7 +2708,7 @@ index 57e4cf29..08bcd13b 100644
      return tid;
  }
  
-@@ -318,6 +523,40 @@ NrSlUeMac::TimeToSlots(const SfnSf& sfn, Time timeVal) const
+@@ -318,6 +532,40 @@ NrSlUeMac::TimeToSlots(const SfnSf& sfn, Time timeVal) const
      return timeInSlots;
  }
  
@@ -2717,7 +2749,7 @@ index 57e4cf29..08bcd13b 100644
  std::list<SlResourceInfo>
  NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
                                          const NrSlTransmissionParams& params,
-@@ -337,38 +576,7 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -337,38 +585,7 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
      // - if packet delay budget is unset (has value 0), use NrSlUeMac::T2
      //   - T2 >= T2min, a value set in the resource pool depending on numerology
      // - else if packet delay budget set, use min(packet delay budget, NrSlUeMac::T2)
@@ -2757,7 +2789,7 @@ index 57e4cf29..08bcd13b 100644
      NS_ABORT_MSG_UNLESS(CheckT1WithinTproc1(sfn, m_t1),
                          "Configured T1 " << m_t1 << " is greater than Tproc1 for this numerology");
      SensingTraceReport report; // for tracing
-@@ -447,10 +655,125 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -447,10 +664,125 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
          return candidateResources;
      }
  
@@ -2884,7 +2916,7 @@ index 57e4cf29..08bcd13b 100644
          m_tracedSensingAlgorithm(report, candidateResources, sensingData, transmitHistory);
          return candidateResources;
      }
-@@ -536,100 +859,212 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -536,100 +868,212 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
          sensingDataProjections.push_back(resourceList);
      }
  
@@ -3169,7 +3201,7 @@ index 57e4cf29..08bcd13b 100644
          if (rsrpThreshold > 0)
          {
              // 0 dBm is the maximum RSRP threshold level so if we reach
-@@ -647,6 +1082,19 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -647,6 +1091,19 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
                   << " slots");
  
      report.m_finalRsrpThreshold = (rsrpThreshold - 3); // undo the last increment
@@ -3189,7 +3221,7 @@ index 57e4cf29..08bcd13b 100644
      m_tracedSensingAlgorithm(report, remainingCandidates, updatedSensingData, updatedHistory);
      return remainingCandidates;
  }
-@@ -757,7 +1205,8 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -757,7 +1214,8 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
                                      Time slotPeriod,
                                      uint16_t resvPeriodSlots,
                                      uint16_t t1,
@@ -3199,7 +3231,7 @@ index 57e4cf29..08bcd13b 100644
  {
      NS_LOG_FUNCTION(this << sensedData.sfn.Normalize() << slotPeriod << resvPeriodSlots);
      std::list<ReservedResource> resourceList;
-@@ -783,6 +1232,39 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -783,6 +1241,39 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
      }
      uint16_t pPrimeRsvpRx = resvPeriodSlots;
  
@@ -3239,7 +3271,7 @@ index 57e4cf29..08bcd13b 100644
      for (uint16_t i = 1; i <= q; i++)
      {
          ReservedResource resource(sensedData.sfn,
-@@ -790,7 +1272,9 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -790,7 +1281,9 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
                                    sensedData.sbChLength,
                                    sensedData.sbChStart,
                                    sensedData.prio,
@@ -3250,7 +3282,7 @@ index 57e4cf29..08bcd13b 100644
          resource.sfn.Add(i * pPrimeRsvpRx);
          resourceList.emplace_back(resource);
  
-@@ -800,6 +1284,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -800,6 +1293,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
              reTx1Slot.sfn = resource.sfn.GetFutureSfnSf(sensedData.gapReTx1);
              reTx1Slot.sbChLength = sensedData.sbChLength;
              reTx1Slot.sbChStart = sensedData.sbChStartReTx1;
@@ -3258,7 +3290,7 @@ index 57e4cf29..08bcd13b 100644
              resourceList.emplace_back(reTx1Slot);
          }
          if (sensedData.gapReTx2 != std::numeric_limits<uint8_t>::max())
-@@ -808,6 +1293,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -808,6 +1302,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
              reTx2Slot.sfn = resource.sfn.GetFutureSfnSf(sensedData.gapReTx2);
              reTx2Slot.sbChLength = sensedData.sbChLength;
              reTx2Slot.sbChStart = sensedData.sbChStartReTx2;
@@ -3266,7 +3298,7 @@ index 57e4cf29..08bcd13b 100644
              resourceList.emplace_back(reTx2Slot);
          }
      }
-@@ -881,6 +1367,152 @@ NrSlUeMac::OverlappedResource(uint8_t firstStart,
+@@ -881,6 +1376,152 @@ NrSlUeMac::OverlappedResource(uint8_t firstStart,
              std::min(firstStart + firstLength, secondStart + secondLength));
  }
  
@@ -3419,7 +3451,7 @@ index 57e4cf29..08bcd13b 100644
  void
  NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
  {
-@@ -890,6 +1522,7 @@ NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
+@@ -890,6 +1531,7 @@ NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
      {
          // oldest data will be at the front of the queue
          m_sensingData.push_back(sensingData);
@@ -3427,7 +3459,7 @@ index 57e4cf29..08bcd13b 100644
      }
  }
  
-@@ -933,6 +1566,203 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
+@@ -933,6 +1575,203 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
          NS_FATAL_ERROR("Received PHY PDU with unknown destination " << sciF2a.GetDstId());
      }
  
@@ -3631,7 +3663,7 @@ index 57e4cf29..08bcd13b 100644
      for (auto& pktIt : dataPkts)
      {
          pktIt->RemovePacketTag(tag);
-@@ -942,7 +1772,9 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
+@@ -942,7 +1781,9 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
          // packet.
          SidelinkLcIdentifier identifier;
          identifier.lcId = tag.GetLcid();
@@ -3642,7 +3674,7 @@ index 57e4cf29..08bcd13b 100644
          identifier.dstL2Id = sciF2a.GetDstId();
  
          std::map<SidelinkLcIdentifier, SlLcInfoUeMac>::iterator it =
-@@ -985,16 +1817,59 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -985,16 +1826,59 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                           << " slot " << sfn.GetSlot() << " Normalized slot number "
                           << sfn.Normalize());
  
@@ -3711,7 +3743,7 @@ index 57e4cf29..08bcd13b 100644
          feedbackVarTtiInfo.SlVarTtiType = NrSlVarTtiAllocInfo::FEEDBACK;
          feedbackVarTtiInfo.symStart = 12; // PSFCH is always in slot 12
          feedbackVarTtiInfo.symLength = 1;
-@@ -1025,31 +1900,132 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1025,31 +1909,142 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
              bool removeGrant = false;
              NrSlGrant currentGrant = *itGrant;
              // Rename use of *itGrant (and currentGrant) below with "nrSlGrant"
@@ -3828,12 +3860,18 @@ index 57e4cf29..08bcd13b 100644
 +                                                     currentSlot.slPsschSubChLength);
 +                    if (cr > crLim)
 +                    {
++                        const uint32_t dropDst = currentSlot.dstL2Id;
++                        const uint8_t dropHarq = currentGrant.harqId;
++                        const bool forceRcZero = (m_dccDropMode == 1);
 +                        m_slCbrTrace(GetRnti(), sfn.Normalize(), cbr, cr, crLim, true);
-+                        m_nrSlHarq->FlushHarqBuffer(currentGrant.harqId);
-+                        if (currentSlot.ndi)
++                        m_slDccDropTrace(GetRnti(),
++                                         sfn.Normalize(),
++                                         currentSlot.slPsschSubChStart,
++                                         currentSlot.slPsschSubChLength,
++                                         forceRcZero);
++                        m_nrSlHarq->FlushHarqBuffer(dropHarq);
++                        if (currentSlot.ndi || forceRcZero)
 +                        {
-+                            // Packet-drop TRC (Mansouri 2019 Sec. IV-B & VII): drop TB silently
-+                            // while keeping the SPS reservation series in m_grantInfo.
 +                            itGrant = itGrantMap.second.erase(itGrant);
 +                        }
 +                        else
@@ -3848,6 +3886,10 @@ index 57e4cf29..08bcd13b 100644
 +                                ++itGrant;
 +                            }
 +                        }
++                        if (forceRcZero && m_nrSlUeMacScheduler)
++                        {
++                            m_nrSlUeMacScheduler->NotifyDccGrantBreak(sfn, dropDst, dropHarq);
++                        }
 +                        m_nrSlMacPduTxed = false;
 +                        continue;
 +                    }
@@ -3855,7 +3897,7 @@ index 57e4cf29..08bcd13b 100644
                  NS_LOG_INFO("Grant at : Frame = " << currentSlot.sfn.GetFrame()
                                                    << " SF = " << +currentSlot.sfn.GetSubframe()
                                                    << " slot = " << +currentSlot.sfn.GetSlot());
-@@ -1065,7 +2041,11 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1065,7 +2060,11 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                          << currentSlot.dstL2Id
                                          << " harqId: " << +currentGrant.harqId
                                          << " Packet Size: " << itPkt->GetSize());
@@ -3868,7 +3910,7 @@ index 57e4cf29..08bcd13b 100644
                          }
                      }
                      else
-@@ -1098,13 +2078,33 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1098,13 +2097,33 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                           << currentSlot.dstL2Id
                                           << " harqId: " << +currentGrant.harqId
                                           << " Packet Size: " << itPkt->GetSize());
@@ -3903,7 +3945,7 @@ index 57e4cf29..08bcd13b 100644
                  }
                  // Remove current slot allocation from this grant
                  if (currentGrant.tbTxCounter == currentGrant.nSelected)
-@@ -1121,171 +2121,329 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1121,171 +2140,329 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                   << currentSlot.sfn.GetFrame()
                                   << " SF = " << +currentSlot.sfn.GetSubframe()
                                   << " slot = " << currentSlot.sfn.GetSlot());
@@ -4107,15 +4149,15 @@ index 57e4cf29..08bcd13b 100644
 -                        if (gaps.size() > 1)
 +                        NrSlSciF2aHeader::CoopInfo coop;
 +                        if (relaying)
++                        {
++                            coop.relayedFromRnti = currentGrant.relayedFromRnti;
++                        }
++                        else if (currentGrant.helperId != 0)
                          {
 -                            sciF1a.SetGapReTx2(gaps.at(1));
 -                            NS_ASSERT_MSG(gaps.at(0) < gaps.at(1),
 -                                          "Incorrect computation of ReTx slot gaps");
 -                            sciF1a.SetIndexStartSbChReTx2(sbChIndex.at(1));
-+                            coop.relayedFromRnti = currentGrant.relayedFromRnti;
-+                        }
-+                        else if (currentGrant.helperId != 0)
-+                        {
 +                            // later reserved slots handed to the helper (the current
 +                            // slot was already erased from itGrant)
 +                            coop.helperId = currentGrant.helperId;
@@ -4382,7 +4424,7 @@ index 57e4cf29..08bcd13b 100644
                  }
              }
              else
-@@ -1317,6 +2475,141 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1317,6 +2494,141 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
      }
  }
  
@@ -4524,7 +4566,7 @@ index 57e4cf29..08bcd13b 100644
  std::vector<uint8_t>
  NrSlUeMac::ComputeGaps(const SfnSf& sfn,
                         std::set<SlGrantResource>::const_iterator it,
-@@ -1737,100 +3030,600 @@ NrSlUeMac::EnableSensing(bool enableSensing)
+@@ -1737,98 +3049,598 @@ NrSlUeMac::EnableSensing(bool enableSensing)
      m_enableSensing = enableSensing;
  }
  
@@ -4718,8 +4760,6 @@ index 57e4cf29..08bcd13b 100644
 +NrSlUeMac::GetSlNextGrantSlot(uint32_t dstL2Id, uint8_t harqId, SfnSf& slot, bool& usurped) const
  {
 -    return std::make_pair(MAX_SIDELINK_PROCESS_MULTIPLE_PDU, MAX_SIDELINK_PROCESS);
--}
--
 +    auto itGrants = m_slGrants.find(dstL2Id);
 +    if (itGrants == m_slGrants.end())
 +    {
@@ -5191,12 +5231,10 @@ index 57e4cf29..08bcd13b 100644
 +NrSlUeMac::GetNumSidelinkProcess() const
 +{
 +    return std::make_pair(MAX_SIDELINK_PROCESS_MULTIPLE_PDU, MAX_SIDELINK_PROCESS);
-+}
-+
+ }
+ 
  void
- NrSlUeMac::SetSlThresPsschRsrp(int thresRsrp)
- {
-@@ -1859,6 +3652,525 @@ NrSlUeMac::GetResourcePercentage() const
+@@ -1859,6 +3671,525 @@ NrSlUeMac::GetResourcePercentage() const
      return m_resPercentage;
  }
  
@@ -5723,7 +5761,7 @@ index 57e4cf29..08bcd13b 100644
  NrSlUeMac::FireTraceSlRlcRxPduWithTxRnti(const Ptr<Packet> p, uint8_t lcid)
  {
 diff --git a/model/nr-sl-ue-mac.h b/model/nr-sl-ue-mac.h
-index 9562ebd0..f1c8a7b2 100644
+index 9562ebd0..8b39fada 100644
 --- a/model/nr-sl-ue-mac.h
 +++ b/model/nr-sl-ue-mac.h
 @@ -8,21 +8,31 @@
@@ -6384,7 +6422,7 @@ index 9562ebd0..f1c8a7b2 100644
      bool m_enableSensing{false};  //!< Flag to enable NR Sidelink resource selection based on
                                    //!< sensing; otherwise, use random selection
      uint8_t m_minTimeGapProcessing{
-@@ -831,6 +1400,18 @@ class NrSlUeMac : public NrUeMac
+@@ -831,6 +1400,20 @@ class NrSlUeMac : public NrUeMac
      Ptr<NrSlUeMacHarq> m_nrSlHarq;                //!< Pointer to the NR SL UE MAC HARQ object
      Ptr<NrSlUeMacScheduler> m_nrSlUeMacScheduler; //!< Pointer to the NR SL UE MAC scheduler
      uint32_t m_srcL2Id{std::numeric_limits<uint32_t>::max()}; //!< The NR Sidelink Source L2 id;
@@ -6396,14 +6434,16 @@ index 9562ebd0..f1c8a7b2 100644
 +    uint32_t m_dccCrWindowPastSlots{0}; //!< 0 = auto (1000 << mu) - 1 slots (1000 ms)
 +    uint32_t m_dccCrWindowFutureSlots{0}; //!< b parameter in [n-a, n+b] (default 0)
 +    uint32_t m_dccCbrReportPeriodSlots{100}; //!< Periodic SlCbrTrace interval in slots (0=off)
++    uint8_t m_dccDropMode{0};           //!< 0 = SilentSkip (keep SPS RC), 1 = ForceRcZero (grant break)
 +    std::deque<std::pair<uint64_t, uint16_t>> m_dccBusySubchHistory; //!< (slotNorm, busySubchCount)
 +    std::deque<uint64_t> m_dccTxSlotHistory;                         //!< own TX slots for HD exclusion
 +    std::deque<std::pair<uint64_t, uint16_t>> m_dccTxSubchHistory;   //!< (slotNorm, txSubchCount)
 +    TracedCallback<uint16_t, uint64_t, double, double, double, bool> m_slCbrTrace; //!< (rnti, slot, cbr, cr, crLimit, dropped)
++    TracedCallback<uint16_t, uint64_t, uint16_t, uint16_t, bool> m_slDccDropTrace; //!< (rnti, slot, subChStart, subChLen, forcedRcZero)
      bool m_nrSlMacPduTxed{false};         //!< Flag to indicate the TX of SL MAC PDU to PHY
      std::list<SensingData> m_sensingData; //!< List to store sensing data
      int m_thresRsrp{
-@@ -870,6 +1451,30 @@ class NrSlUeMac : public NrUeMac
+@@ -870,6 +1453,30 @@ class NrSlUeMac : public NrUeMac
                     const std::list<SensingData>&,
                     const std::list<SfnSf>&>
          m_tracedSensingAlgorithm;
