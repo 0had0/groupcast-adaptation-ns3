@@ -191,6 +191,95 @@ class MansouriCollector
     uint64_t resumeSameSlotTxs{0};
     uint64_t resumeSameSlotCollided{0};
     uint64_t resumeSameSlotLostPairs{0};
+    uint64_t psfchCancelTxInMeas{0};
+    uint64_t psfchCancelRxInMeas{0};
+    std::vector<Ptr<NrSlUeMac>> ueMacs;
+    std::unordered_map<uint32_t, uint64_t> lastTxAbsSlotByNode;
+    Ptr<PropagationLossModel> psfchPlModel;
+    double psfchTxPowerDbm{23.0};
+    double psfchRxThresDbm{-110.0};
+    uint32_t psfchCancelPeriod{4};
+    uint32_t dccEarlyLeadSlots{15};
+
+    void OnPsfchCancelTx(uint32_t txNodeIdx,
+                         uint16_t txRnti,
+                         uint64_t /*txSlotNorm*/,
+                         uint64_t cancelledSlotNorm,
+                         uint16_t sbStart,
+                         uint16_t sbLen)
+    {
+        const double tSec = Simulator::Now().GetSeconds();
+        const uint64_t nowAbsSlot = static_cast<uint64_t>(std::llround(tSec * 1000.0));
+        const uint64_t psfchDelaySlots =
+            (psfchCancelPeriod > 1)
+                ? ((psfchCancelPeriod - (nowAbsSlot % psfchCancelPeriod)) % psfchCancelPeriod)
+                : 0;
+        if (psfchDelaySlots + 3 >= dccEarlyLeadSlots)
+        {
+            return;
+        }
+        const uint64_t deliverAbsSlot = nowAbsSlot + psfchDelaySlots;
+        Simulator::Schedule(MilliSeconds(psfchDelaySlots),
+                            &MansouriCollector::DeliverPsfchCancel,
+                            this,
+                            txNodeIdx,
+                            txRnti,
+                            deliverAbsSlot,
+                            cancelledSlotNorm,
+                            sbStart,
+                            sbLen);
+    }
+
+    void DeliverPsfchCancel(uint32_t txNodeIdx,
+                            uint16_t txRnti,
+                            uint64_t deliverAbsSlot,
+                            uint64_t cancelledSlotNorm,
+                            uint16_t sbStart,
+                            uint16_t sbLen)
+    {
+        const double tSec = Simulator::Now().GetSeconds();
+        const bool inMeas = (tSec >= measStartSec && tSec <= measEndSec);
+        if (inMeas)
+        {
+            ++psfchCancelTxInMeas;
+        }
+        Ptr<MobilityModel> txMob = ueNodes.Get(txNodeIdx)->GetObject<MobilityModel>();
+        if (!txMob || txMob->GetPosition().x < -1e4)
+        {
+            return;
+        }
+        for (uint32_t rxIdx = 0; rxIdx < ueNodes.GetN(); ++rxIdx)
+        {
+            if (rxIdx == txNodeIdx || rxIdx >= ueMacs.size() || !ueMacs[rxIdx])
+            {
+                continue;
+            }
+            // Half-duplex check: UE transmitting PSSCH in this slot cannot receive PSFCH
+            auto itTx = lastTxAbsSlotByNode.find(rxIdx);
+            if (itTx != lastTxAbsSlotByNode.end() && itTx->second == deliverAbsSlot)
+            {
+                continue;
+            }
+            Ptr<MobilityModel> rxMob = ueNodes.Get(rxIdx)->GetObject<MobilityModel>();
+            if (!rxMob || rxMob->GetPosition().x < -1e4)
+            {
+                continue;
+            }
+            if (psfchPlModel)
+            {
+                const double rxPwrDbm = psfchPlModel->CalcRxPower(psfchTxPowerDbm, txMob, rxMob);
+                if (rxPwrDbm < psfchRxThresDbm)
+                {
+                    continue;
+                }
+            }
+            ueMacs[rxIdx]->ReceivePsfchCancellation(txRnti, cancelledSlotNorm, sbStart, sbLen);
+            if (inMeas)
+            {
+                ++psfchCancelRxInMeas;
+            }
+        }
+    }
 
     void OnGrantCreated(const NrSlUeMacScheduler::GrantInfo& /*grant*/, uint16_t /*psfchPeriod*/)
     {
@@ -203,17 +292,20 @@ class MansouriCollector
 
     void OnDccDrop(uint32_t nodeIdx,
                    uint16_t /*rnti*/,
-                   uint64_t /*slotNorm*/,
+                   uint64_t slotNorm,
                    uint16_t subChStart,
                    uint16_t subChLen,
                    bool /*forcedRcZero*/)
     {
         const double tSec = Simulator::Now().GetSeconds();
-        if (tSec < measStartSec || tSec > measEndSec)
+        const uint64_t nowAbsSlot = static_cast<uint64_t>(std::llround(tSec * 1000.0));
+        const uint64_t leadDiff = (slotNorm + 10240u - (nowAbsSlot % 10240u)) % 10240u;
+        const uint64_t absSlot = (leadDiff <= 1000u) ? (nowAbsSlot + leadDiff) : nowAbsSlot;
+        const double dropSec = absSlot * 1e-3;
+        if (dropSec < measStartSec || dropSec > measEndSec)
         {
             return;
         }
-        const uint64_t absSlot = static_cast<uint64_t>(std::llround(tSec * 1000.0));
         bool prevAnnounced = false;
         auto itHist = txHistoryByNode.find(nodeIdx);
         if (itHist != txHistoryByNode.end() && absSlot >= rriSlots)
@@ -274,6 +366,7 @@ class MansouriCollector
             (params.subChannelSize > 0) ? (params.rbStart / params.subChannelSize) : 0;
         const uint16_t subChLen =
             (params.subChannelSize > 0) ? (params.rbLength / params.subChannelSize) : 1;
+        lastTxAbsSlotByNode[txIdx] = absSlot;
         // Record TX history starting 1 RRI before measStart so first drops know if prev period announced
         if (tSec >= std::max(0.0, measStartSec - 0.5) && tSec <= measEndSec)
         {
@@ -471,6 +564,7 @@ class MansouriCollector
             return false;
         };
 
+        std::unordered_map<uint32_t, std::vector<const DccDropEvent*>> dropsByNode;
         for (const auto& drop : dccDrops)
         {
             if (drop.announcedByPrevTx)
@@ -485,55 +579,85 @@ class MansouriCollector
             {
                 ++slotsStolenAfterDrop;
             }
+            dropsByNode[drop.nodeIdx].push_back(&drop);
+        }
 
-            // Inspect this UE's next TX after the DCC drop (within 3 * rriSlots)
-            auto itN = txRecsByNode.find(drop.nodeIdx);
-            if (itN == txRecsByNode.end())
+        // Unique post-drop resume TX tracking: for each UE, collapse consecutive DCC drops
+        // (recording the last dropped (absSlot, subChStart)) and count its very next TX once.
+        for (auto& kv : dropsByNode)
+        {
+            const uint32_t nodeIdx = kv.first;
+            auto& nodeDrops = kv.second;
+            std::sort(nodeDrops.begin(),
+                      nodeDrops.end(),
+                      [](const DccDropEvent* a, const DccDropEvent* b) {
+                          return a->absSlot < b->absSlot;
+                      });
+            auto itTx = txRecsByNode.find(nodeIdx);
+            if (itTx == txRecsByNode.end())
             {
                 continue;
             }
-            const TxRecord* nextTx = nullptr;
-            for (const TxRecord* cand : itN->second)
+            const auto& nodeTxs = itTx->second;
+            std::size_t di = 0;
+            std::size_t ti = 0;
+            bool hasPendingDrop = false;
+            uint64_t lastDropSlot = 0;
+            uint16_t lastDropSbStart = 0;
+
+            while (di < nodeDrops.size() || ti < nodeTxs.size())
             {
-                if (cand->absSlot > drop.absSlot && cand->absSlot <= drop.absSlot + 3 * rriSlots)
+                const bool takeDrop =
+                    (di < nodeDrops.size()) &&
+                    (ti >= nodeTxs.size() || nodeDrops[di]->absSlot < nodeTxs[ti]->absSlot);
+                if (takeDrop)
                 {
-                    nextTx = cand;
-                    break;
+                    hasPendingDrop = true;
+                    lastDropSlot = nodeDrops[di]->absSlot;
+                    lastDropSbStart = nodeDrops[di]->subChStart;
+                    ++di;
                 }
-            }
-            if (!nextTx)
-            {
-                continue;
-            }
-            ++postDropNextTxs;
-            const bool samePeriodicSlot =
-                ((nextTx->absSlot - drop.absSlot) % rriSlots == 0) &&
-                (nextTx->subChStart == drop.subChStart);
-            if (samePeriodicSlot)
-            {
-                ++resumeSameSlotTxs;
-            }
-            const bool collided =
-                hasTxOverlapAt(nextTx->absSlot, nextTx->subChStart, nextTx->subChLen, nextTx->txNodeIdx);
-            if (collided)
-            {
-                ++postDropNextTxCollided;
-                if (samePeriodicSlot)
+                else
                 {
-                    ++resumeSameSlotCollided;
-                }
-                uint64_t lostPairs = 0;
-                for (const auto& rxEntry : nextTx->expectedRx)
-                {
-                    if (!nextTx->decodedRx.count(rxEntry.first))
+                    const TxRecord* nextTx = nodeTxs[ti++];
+                    if (!hasPendingDrop)
                     {
-                        ++lostPairs;
+                        continue;
                     }
-                }
-                postDropNextTxLostPairs += lostPairs;
-                if (samePeriodicSlot)
-                {
-                    resumeSameSlotLostPairs += lostPairs;
+                    hasPendingDrop = false;
+                    ++postDropNextTxs;
+                    const bool samePeriodicSlot =
+                        ((nextTx->absSlot - lastDropSlot) % rriSlots == 0) &&
+                        (nextTx->subChStart == lastDropSbStart);
+                    if (samePeriodicSlot)
+                    {
+                        ++resumeSameSlotTxs;
+                    }
+                    const bool collided = hasTxOverlapAt(nextTx->absSlot,
+                                                         nextTx->subChStart,
+                                                         nextTx->subChLen,
+                                                         nextTx->txNodeIdx);
+                    if (collided)
+                    {
+                        ++postDropNextTxCollided;
+                        if (samePeriodicSlot)
+                        {
+                            ++resumeSameSlotCollided;
+                        }
+                        uint64_t lostPairs = 0;
+                        for (const auto& rxEntry : nextTx->expectedRx)
+                        {
+                            if (!nextTx->decodedRx.count(rxEntry.first))
+                            {
+                                ++lostPairs;
+                            }
+                        }
+                        postDropNextTxLostPairs += lostPairs;
+                        if (samePeriodicSlot)
+                        {
+                            resumeSameSlotLostPairs += lostPairs;
+                        }
+                    }
                 }
             }
         }
@@ -553,8 +677,11 @@ main(int argc, char* argv[])
     bool enableSensing = true;
     bool enableDcc = false;
     uint32_t dccDropMode = 0;
+    uint32_t dccEarlyLeadSlots = 15;
+    uint32_t psfchCancelPeriod = 4;
     bool enableReEval = false;
     bool enablePreEmpt = false;
+    bool reEvalShiftChain = false;
     double cbrRssiThresDbm = -94.0;
     double rsrpThresDbm = -110.0;
     double txPowerDbm = 23.0;
@@ -577,9 +704,12 @@ main(int argc, char* argv[])
     cmd.AddValue("numUEs", "Number of vehicles/UEs", numUEs);
     cmd.AddValue("enableSensing", "Enable sensing-based Mode 2 (false=Random)", enableSensing);
     cmd.AddValue("enableDcc", "Enable TS 38.214 cl. 8.1.6 packet-drop DCC", enableDcc);
-    cmd.AddValue("dccDropMode", "0 = SilentSkip (keep SPS RC), 1 = ForceRcZero (grant break)", dccDropMode);
+    cmd.AddValue("dccDropMode", "0 = SilentSkip, 1 = ForceRcZero, 2 = PsfchEarlyCancel", dccDropMode);
+    cmd.AddValue("dccEarlyLeadSlots", "Lead time in slots before TX for DccDropMode=2", dccEarlyLeadSlots);
+    cmd.AddValue("psfchCancelPeriod", "PSFCH cancellation broadcast period in slots (1, 2, or 4)", psfchCancelPeriod);
     cmd.AddValue("enableReEval", "Enable Mode 2 re-evaluation (TS 38.214 cl. 8.1.4)", enableReEval);
     cmd.AddValue("enablePreEmpt", "Enable Mode 2 pre-emption (TS 38.214 cl. 8.1.4)", enablePreEmpt);
+    cmd.AddValue("reEvalShiftChain", "Shift remaining SPS chain on Pass-1 re-eval move", reEvalShiftChain);
     cmd.AddValue("cbrRssiThresDbm", "SL-RSSI busy threshold for SL-CBR (dBm)", cbrRssiThresDbm);
     cmd.AddValue("rsrpThresDbm", "Initial SL-RSRP exclusion threshold (dBm)", rsrpThresDbm);
     cmd.AddValue("txPowerDbm", "UE TX power (dBm)", txPowerDbm);
@@ -687,10 +817,12 @@ main(int argc, char* argv[])
     nrHelper->SetUeMacAttribute("ResourcePercentage", UintegerValue(20));
     nrHelper->SetUeMacAttribute("EnableReEvaluation", BooleanValue(enableReEval));
     nrHelper->SetUeMacAttribute("EnablePreEmption", BooleanValue(enablePreEmpt));
+    nrHelper->SetUeMacAttribute("ReEvalShiftChainOnSpsConflict", BooleanValue(reEvalShiftChain));
     nrHelper->SetUeMacAttribute("UseTxRntiAsRxSrcL2Id", BooleanValue(true));
     nrHelper->SetUeMacAttribute("EnableCbrMeasurement", BooleanValue(true));
     nrHelper->SetUeMacAttribute("EnableDcc", BooleanValue(enableDcc));
     nrHelper->SetUeMacAttribute("DccDropMode", UintegerValue(dccDropMode));
+    nrHelper->SetUeMacAttribute("DccEarlyLeadSlots", UintegerValue(dccEarlyLeadSlots));
     nrHelper->SetUeMacAttribute("DccCbrRssiThresholdDbm", DoubleValue(cbrRssiThresDbm));
     nrHelper->SetUeMacAttribute("DccCbrWindowSlots", UintegerValue(100));
     nrHelper->SetUeMacAttribute("DccCrWindowPastSlots", UintegerValue(999));
@@ -840,12 +972,19 @@ main(int argc, char* argv[])
     collector.rriSlots = static_cast<uint64_t>(std::llround(rriMs));
     collector.ueNodes = ueNodes;
     collector.probeNodeIdx = numUEs / 2;
+    collector.psfchPlModel = winnerPl;
+    collector.psfchTxPowerDbm = txPowerDbm;
+    collector.psfchRxThresDbm = rsrpThresDbm;
+    collector.psfchCancelPeriod = psfchCancelPeriod;
+    collector.dccEarlyLeadSlots = dccEarlyLeadSlots;
+    collector.ueMacs.resize(numUEs);
     collector.Init();
 
     for (uint32_t u = 0; u < numUEs; ++u)
     {
         Ptr<NrUeNetDevice> dev = DynamicCast<NrUeNetDevice>(ueNetDev.Get(u));
         Ptr<NrSlUeMac> mac = DynamicCast<NrSlUeMac>(dev->GetMac(0));
+        collector.ueMacs[u] = mac;
         Ptr<NrUePhy> phy = dev->GetPhy(0);
         Ptr<NrSpectrumPhy> spec = phy->GetSpectrumPhy();
         PointerValue schedPtr;
@@ -857,6 +996,25 @@ main(int argc, char* argv[])
                 "GrantCreated",
                 MakeCallback(&MansouriCollector::OnGrantCreated, &collector));
         }
+        mac->TraceConnectWithoutContext(
+            "SlPsfchCancelTxTrace",
+            MakeBoundCallback(
+                +[](MansouriCollector* col,
+                    uint32_t nodeIdx,
+                    uint16_t txRnti,
+                    uint64_t txSlotNorm,
+                    uint64_t cancelledSlotNorm,
+                    uint16_t sbStart,
+                    uint16_t sbLen) {
+                    col->OnPsfchCancelTx(nodeIdx,
+                                         txRnti,
+                                         txSlotNorm,
+                                         cancelledSlotNorm,
+                                         sbStart,
+                                         sbLen);
+                },
+                &collector,
+                u));
         mac->TraceConnectWithoutContext(
             "SlDccDropTrace",
             MakeBoundCallback(
@@ -983,7 +1141,7 @@ main(int argc, char* argv[])
              "slots_stolen_after_drop,post_drop_next_txs,post_drop_next_tx_collided,"
              "post_drop_next_tx_lost_pairs,resume_same_slot_txs,resume_same_slot_collided,"
              "resume_same_slot_lost_pairs,reeval_triggers,reeval_replaced,preempt_triggers,"
-             "preempt_replaced,avg_cbr,pdr_100m,pdr_200m,pdr_300m,pdr_400m\n";
+             "preempt_replaced,psfch_cancel_tx,psfch_cancel_rx,avg_cbr,pdr_100m,pdr_200m,pdr_300m,pdr_400m\n";
         f << runTag << "," << numUEs << "," << enableSensing << "," << enableDcc << ","
           << dccDropMode << "," << enableReEval << "," << enablePreEmpt << "," << simTimeSec << ","
           << collector.totalTxInMeas << "," << collector.totalDccDropsInMeas << ","
@@ -994,6 +1152,7 @@ main(int argc, char* argv[])
           << collector.resumeSameSlotCollided << "," << collector.resumeSameSlotLostPairs << ","
           << collector.reevalTriggersInMeas << "," << collector.reevalReplacedInMeas << ","
           << collector.preemptTriggersInMeas << "," << collector.preemptReplacedInMeas << ","
+          << collector.psfchCancelTxInMeas << "," << collector.psfchCancelRxInMeas << ","
           << std::fixed << std::setprecision(6) << avgCbr << "," << binPdr(100.0) << ","
           << binPdr(200.0) << "," << binPdr(300.0) << "," << binPdr(400.0) << "\n";
     }
@@ -1009,7 +1168,10 @@ main(int argc, char* argv[])
               << "/" << collector.resumeSameSlotTxs << ", lostPairs="
               << collector.postDropNextTxLostPairs << ")"
               << " reeval=" << collector.reevalTriggersInMeas << "/"
-              << collector.reevalReplacedInMeas << " avgCBR=" << std::fixed
+              << collector.reevalReplacedInMeas
+              << " psfchCancel=" << collector.psfchCancelTxInMeas << "/"
+              << collector.psfchCancelRxInMeas
+              << " avgCBR=" << std::fixed
               << std::setprecision(3) << avgCbr << " PDR@100/200/300m=" << binPdr(100.0) << "/"
               << binPdr(200.0) << "/" << binPdr(300.0) << std::endl;
     return 0;
