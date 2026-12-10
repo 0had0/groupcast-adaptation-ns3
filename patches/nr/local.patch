@@ -540,7 +540,7 @@ index 19f6c903..250a6ccc 100644
       * \brief Get the number of available HARQ process IDs
       * \return The number of available HARQ process IDs
 diff --git a/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc b/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
-index 18b4e5a3..fdfb5fe0 100644
+index 18b4e5a3..4f559560 100644
 --- a/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 +++ b/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 @@ -16,6 +16,7 @@
@@ -1286,7 +1286,7 @@ index 18b4e5a3..fdfb5fe0 100644
      auto firstElementIt = txOpps.cbegin();
      auto lastElementIt = std::prev(txOpps.cend(), 1);
      if (resourceInfo.sfn == (*firstElementIt).sfn || resourceInfo.sfn == (*lastElementIt).sfn)
-@@ -1984,4 +2342,952 @@ NrSlUeMacSchedulerFixedMcs::GetMacHarq(void) const
+@@ -1984,4 +2342,988 @@ NrSlUeMacSchedulerFixedMcs::GetMacHarq(void) const
      return m_nrSlUeMacHarq;
  }
  
@@ -1896,6 +1896,32 @@ index 18b4e5a3..fdfb5fe0 100644
 +                    if (newSlot.sfn != origSlot.sfn ||
 +                        newSlot.slPsschSubChStart != origSlot.slPsschSubChStart)
 +                    {
++                        std::unordered_set<uint64_t> otherBusySlots;
++                        for (const auto& pub : m_publishedGrants)
++                        {
++                            if (sfn <= pub.sfn)
++                            {
++                                otherBusySlots.insert(pub.sfn.Normalize());
++                            }
++                        }
++                        for (const auto& dEntry : m_grantInfo)
++                        {
++                            for (auto gIt = dEntry.second.begin(); gIt != dEntry.second.end(); ++gIt)
++                            {
++                                if (dEntry.first == dstL2Id && gIt == itGrant)
++                                {
++                                    continue;
++                                }
++                                for (const auto& alloc : gIt->slotAllocations)
++                                {
++                                    if (sfn <= alloc.sfn)
++                                    {
++                                        otherBusySlots.insert(alloc.sfn.Normalize());
++                                    }
++                                }
++                            }
++                        }
++
 +                        bool allValid = true;
 +                        for (auto fIt = unSigEnd; fIt != itGrant->slotAllocations.end(); ++fIt)
 +                        {
@@ -1908,7 +1934,9 @@ index 18b4e5a3..fdfb5fe0 100644
 +                                fIt->sfn.Normalize() - origSlot.sfn.Normalize();
 +                            SfnSf shiftedSfn = newSlot.sfn;
 +                            shiftedSfn.Add(static_cast<uint32_t>(offset));
-+                            if (!GetMac()->IsSidelinkSlot(shiftedSfn))
++                            const uint64_t shiftedNorm = shiftedSfn.Normalize();
++                            if (!GetMac()->IsSidelinkSlot(shiftedSfn) ||
++                                otherBusySlots.count(shiftedNorm))
 +                            {
 +                                allValid = false;
 +                                break;
@@ -1918,6 +1946,14 @@ index 18b4e5a3..fdfb5fe0 100644
 +                            shifted.slPsschSubChStart = newSlot.slPsschSubChStart;
 +                            shifted.slHasPsfch = GetMac()->SlotHasPsfch(shiftedSfn);
 +                            shifted.signalledOverAir = false;
++                            if (shifted.selectionEndNorm > 0)
++                            {
++                                const uint64_t tail =
++                                    (fIt->selectionEndNorm > fIt->sfn.Normalize())
++                                        ? (fIt->selectionEndNorm - fIt->sfn.Normalize())
++                                        : 0;
++                                shifted.selectionEndNorm = shiftedNorm + tail;
++                            }
 +                            shiftedFutureSlots.push_back(std::move(shifted));
 +                        }
 +                        if (allValid && !shiftedFutureSlots.empty())
@@ -2606,7 +2642,7 @@ index 1c987513..0892f16a 100644
  
  } // namespace ns3
 diff --git a/model/nr-sl-ue-mac.cc b/model/nr-sl-ue-mac.cc
-index 57e4cf29..823cb4df 100644
+index 57e4cf29..de2e64ca 100644
 --- a/model/nr-sl-ue-mac.cc
 +++ b/model/nr-sl-ue-mac.cc
 @@ -31,10 +31,14 @@
@@ -2719,7 +2755,7 @@ index 57e4cf29..823cb4df 100644
              .AddTraceSource("SlPsschScheduling",
                              "Information regarding NR SL PSSCH UE scheduling",
                              MakeTraceSourceAccessor(&NrSlUeMac::m_slPsschScheduling),
-@@ -131,7 +216,153 @@ NrSlUeMac::GetTypeId()
+@@ -131,7 +216,159 @@ NrSlUeMac::GetTypeId()
              .AddTraceSource("SensingAlgorithm",
                              "Candidates selected by the mode 2 sensing algorithm",
                              MakeTraceSourceAccessor(&NrSlUeMac::m_tracedSensingAlgorithm),
@@ -2848,6 +2884,12 @@ index 57e4cf29..823cb4df 100644
 +                          BooleanValue(false),
 +                          MakeBooleanAccessor(&NrSlUeMac::m_reEvalShiftChainOnSpsConflict),
 +                          MakeBooleanChecker())
++            .AddAttribute("EnablePerPriorityDccCrLimit",
++                          "Enable 3GPP TS 38.215 cl. 5.1.26 cumulative CR(k) and tiered per-priority "
++                          "CR_limit(k, CBR) so high-priority safety DENMs have relaxed limits",
++                          BooleanValue(false),
++                          MakeBooleanAccessor(&NrSlUeMac::m_enablePerPriorityDccCrLimit),
++                          MakeBooleanChecker())
 +            .AddTraceSource("SlCbrTrace",
 +                            "Fired periodically and on DCC check: (rnti, slotNorm, cbr, cr, crLimit, dropped)",
 +                            MakeTraceSourceAccessor(&NrSlUeMac::m_slCbrTrace),
@@ -2874,7 +2916,7 @@ index 57e4cf29..823cb4df 100644
      return tid;
  }
  
-@@ -272,6 +503,18 @@ NrSlUeMac::DoSlotIndication(const SfnSf& sfn)
+@@ -272,6 +509,18 @@ NrSlUeMac::DoSlotIndication(const SfnSf& sfn)
              GetImsi());
      }
  
@@ -2893,7 +2935,7 @@ index 57e4cf29..823cb4df 100644
      // Scheduling can occur on any slot boundary
      m_nrSlUeMacScheduler->SchedNrSlTriggerReq(sfn);
  
-@@ -318,6 +561,40 @@ NrSlUeMac::TimeToSlots(const SfnSf& sfn, Time timeVal) const
+@@ -318,6 +567,40 @@ NrSlUeMac::TimeToSlots(const SfnSf& sfn, Time timeVal) const
      return timeInSlots;
  }
  
@@ -2934,7 +2976,7 @@ index 57e4cf29..823cb4df 100644
  std::list<SlResourceInfo>
  NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
                                          const NrSlTransmissionParams& params,
-@@ -337,38 +614,7 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -337,38 +620,7 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
      // - if packet delay budget is unset (has value 0), use NrSlUeMac::T2
      //   - T2 >= T2min, a value set in the resource pool depending on numerology
      // - else if packet delay budget set, use min(packet delay budget, NrSlUeMac::T2)
@@ -2974,7 +3016,7 @@ index 57e4cf29..823cb4df 100644
      NS_ABORT_MSG_UNLESS(CheckT1WithinTproc1(sfn, m_t1),
                          "Configured T1 " << m_t1 << " is greater than Tproc1 for this numerology");
      SensingTraceReport report; // for tracing
-@@ -447,10 +693,125 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -447,10 +699,125 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
          return candidateResources;
      }
  
@@ -3101,7 +3143,7 @@ index 57e4cf29..823cb4df 100644
          m_tracedSensingAlgorithm(report, candidateResources, sensingData, transmitHistory);
          return candidateResources;
      }
-@@ -536,100 +897,228 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -536,100 +903,228 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
          sensingDataProjections.push_back(resourceList);
      }
  
@@ -3153,6 +3195,16 @@ index 57e4cf29..823cb4df 100644
 -            uint16_t pPrimeRsvpTx =
 -                txPool->GetResvPeriodInSlots(bwpId, poolId, params.m_pRsvpTx, slotPeriod);
 -            for (uint16_t i = 0; i < params.m_cResel; i++)
+-            {
+-                auto slResourceInfo = *itCandidate;
+-                slResourceInfo.sfn.Add(i * pPrimeRsvpTx);
+-                resourceInfoList.emplace_back(slResourceInfo);
+-            }
+-            // Traverse over all the possible transmissions derived from each sensed SCI
+-            for (const auto& itSensingDataProjections : sensingDataProjections)
+-            {
+-                // for all proposed transmissions of current candidate resource
+-                for (auto& itFutureCand : resourceInfoList)
 +        struct CandMeta
 +        {
 +            uint64_t norm;
@@ -3182,10 +3234,7 @@ index 57e4cf29..823cb4df 100644
 +            const size_t stride = static_cast<size_t>(totalSubCh) + 1;
 +            std::vector<double> slotMaxReq(static_cast<size_t>(span) * stride, kNegInf);
 +            for (const auto& projList : sensingDataProjections)
-             {
--                auto slResourceInfo = *itCandidate;
--                slResourceInfo.sfn.Add(i * pPrimeRsvpTx);
--                resourceInfoList.emplace_back(slResourceInfo);
++            {
 +                for (const auto& res : projList)
 +                {
 +                    const uint64_t pNorm = res.sfn.Normalize();
@@ -3220,13 +3269,9 @@ index 57e4cf29..823cb4df 100644
 +                        }
 +                    }
 +                }
-             }
--            // Traverse over all the possible transmissions derived from each sensed SCI
--            for (const auto& itSensingDataProjections : sensingDataProjections)
++            }
 +            for (size_t k = 0; k < nCands; ++k)
-             {
--                // for all proposed transmissions of current candidate resource
--                for (auto& itFutureCand : resourceInfoList)
++            {
 +                const auto& cm = candMeta[k];
 +                double eMax = kNegInf;
 +                double bMax = kNegInf;
@@ -3402,7 +3447,7 @@ index 57e4cf29..823cb4df 100644
          if (rsrpThreshold > 0)
          {
              // 0 dBm is the maximum RSRP threshold level so if we reach
-@@ -647,6 +1136,19 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
+@@ -647,6 +1142,19 @@ NrSlUeMac::GetCandidateResourcesPrivate(const SfnSf& sfn,
                   << " slots");
  
      report.m_finalRsrpThreshold = (rsrpThreshold - 3); // undo the last increment
@@ -3422,7 +3467,7 @@ index 57e4cf29..823cb4df 100644
      m_tracedSensingAlgorithm(report, remainingCandidates, updatedSensingData, updatedHistory);
      return remainingCandidates;
  }
-@@ -757,7 +1259,8 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -757,7 +1265,8 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
                                      Time slotPeriod,
                                      uint16_t resvPeriodSlots,
                                      uint16_t t1,
@@ -3432,7 +3477,7 @@ index 57e4cf29..823cb4df 100644
  {
      NS_LOG_FUNCTION(this << sensedData.sfn.Normalize() << slotPeriod << resvPeriodSlots);
      std::list<ReservedResource> resourceList;
-@@ -783,6 +1286,39 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -783,6 +1292,39 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
      }
      uint16_t pPrimeRsvpRx = resvPeriodSlots;
  
@@ -3472,7 +3517,7 @@ index 57e4cf29..823cb4df 100644
      for (uint16_t i = 1; i <= q; i++)
      {
          ReservedResource resource(sensedData.sfn,
-@@ -790,7 +1326,9 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -790,7 +1332,9 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
                                    sensedData.sbChLength,
                                    sensedData.sbChStart,
                                    sensedData.prio,
@@ -3483,7 +3528,7 @@ index 57e4cf29..823cb4df 100644
          resource.sfn.Add(i * pPrimeRsvpRx);
          resourceList.emplace_back(resource);
  
-@@ -800,6 +1338,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -800,6 +1344,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
              reTx1Slot.sfn = resource.sfn.GetFutureSfnSf(sensedData.gapReTx1);
              reTx1Slot.sbChLength = sensedData.sbChLength;
              reTx1Slot.sbChStart = sensedData.sbChStartReTx1;
@@ -3491,7 +3536,7 @@ index 57e4cf29..823cb4df 100644
              resourceList.emplace_back(reTx1Slot);
          }
          if (sensedData.gapReTx2 != std::numeric_limits<uint8_t>::max())
-@@ -808,6 +1347,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
+@@ -808,6 +1353,7 @@ NrSlUeMac::ExcludeReservedResources(SensingData sensedData,
              reTx2Slot.sfn = resource.sfn.GetFutureSfnSf(sensedData.gapReTx2);
              reTx2Slot.sbChLength = sensedData.sbChLength;
              reTx2Slot.sbChStart = sensedData.sbChStartReTx2;
@@ -3499,7 +3544,7 @@ index 57e4cf29..823cb4df 100644
              resourceList.emplace_back(reTx2Slot);
          }
      }
-@@ -881,6 +1421,152 @@ NrSlUeMac::OverlappedResource(uint8_t firstStart,
+@@ -881,6 +1427,152 @@ NrSlUeMac::OverlappedResource(uint8_t firstStart,
              std::min(firstStart + firstLength, secondStart + secondLength));
  }
  
@@ -3652,7 +3697,7 @@ index 57e4cf29..823cb4df 100644
  void
  NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
  {
-@@ -890,6 +1576,7 @@ NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
+@@ -890,6 +1582,7 @@ NrSlUeMac::DoReceiveSensingData(SensingData sensingData)
      {
          // oldest data will be at the front of the queue
          m_sensingData.push_back(sensingData);
@@ -3660,7 +3705,7 @@ index 57e4cf29..823cb4df 100644
      }
  }
  
-@@ -933,58 +1620,300 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
+@@ -933,48 +1626,247 @@ NrSlUeMac::DoReceivePsschPhyPdu(Ptr<PacketBurst> pdu)
          NS_FATAL_ERROR("Received PHY PDU with unknown destination " << sciF2a.GetDstId());
      }
  
@@ -3731,11 +3776,6 @@ index 57e4cf29..823cb4df 100644
 -        FireTraceSlRlcRxPduWithTxRnti(pktIt->Copy(), tag.GetLcid());
 -
 -        it->second.macSapUser->ReceiveNrSlRlcPdu(rxPduParams);
--    }
--}
--
--void
--NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
 +        p.dstL2Id = sciF2a.GetDstId();
 +        p.fromRnti = txTag.GetRnti();
 +        p.harqId = sciF2a.GetHarqId();
@@ -3947,13 +3987,10 @@ index 57e4cf29..823cb4df 100644
 +        FireTraceSlRlcRxPduWithTxRnti(pktIt->Copy(), tag.GetLcid());
 +
 +        it->second.macSapUser->ReceiveNrSlRlcPdu(rxPduParams);
-+    }
-+}
-+
-+void
-+NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
- {
-     NS_LOG_FUNCTION(this << " Frame " << sfn.GetFrame() << " Subframe " << +sfn.GetSubframe()
+     }
+ }
+ 
+@@ -985,6 +1877,49 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                           << " slot " << sfn.GetSlot() << " Normalized slot number "
                           << sfn.Normalize());
  
@@ -4003,7 +4040,7 @@ index 57e4cf29..823cb4df 100644
      bool atLeastOneTransmissionInSlot = false;
      // If a grant is scheduled for this slot, code below will provide the
      // TTI indication to the PHY (for either PSCCH or PSSCH).  However,
-@@ -1025,31 +1954,144 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1025,31 +1960,145 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
              bool removeGrant = false;
              NrSlGrant currentGrant = *itGrant;
              // Rename use of *itGrant (and currentGrant) below with "nrSlGrant"
@@ -4116,10 +4153,11 @@ index 57e4cf29..823cb4df 100644
 +                    const double cbr = (m_dccDropMode == 2)
 +                                           ? GetEffectiveSlCbr(sfn)
 +                                           : GetCurrentSlCbr(evalNorm, sfn.GetNumerology());
-+                    const double crLim = GetDccCrLimit(cbr);
++                    const double crLim = GetDccCrLimit(cbr, currentSlot.priority);
 +                    const double cr = GetCurrentSlCr(evalNorm,
 +                                                     sfn.GetNumerology(),
-+                                                     currentSlot.slPsschSubChLength);
++                                                     currentSlot.slPsschSubChLength,
++                                                     currentSlot.priority);
 +                    if (cr > crLim)
 +                    {
 +                        const uint32_t dropDst = currentSlot.dstL2Id;
@@ -4159,7 +4197,7 @@ index 57e4cf29..823cb4df 100644
                  NS_LOG_INFO("Grant at : Frame = " << currentSlot.sfn.GetFrame()
                                                    << " SF = " << +currentSlot.sfn.GetSubframe()
                                                    << " slot = " << +currentSlot.sfn.GetSlot());
-@@ -1065,7 +2107,11 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1065,7 +2114,11 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                          << currentSlot.dstL2Id
                                          << " harqId: " << +currentGrant.harqId
                                          << " Packet Size: " << itPkt->GetSize());
@@ -4172,7 +4210,7 @@ index 57e4cf29..823cb4df 100644
                          }
                      }
                      else
-@@ -1098,13 +2144,33 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1098,13 +2151,33 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                           << currentSlot.dstL2Id
                                           << " harqId: " << +currentGrant.harqId
                                           << " Packet Size: " << itPkt->GetSize());
@@ -4207,7 +4245,7 @@ index 57e4cf29..823cb4df 100644
                  }
                  // Remove current slot allocation from this grant
                  if (currentGrant.tbTxCounter == currentGrant.nSelected)
-@@ -1121,171 +2187,329 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1121,171 +2194,332 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
                                   << currentSlot.sfn.GetFrame()
                                   << " SF = " << +currentSlot.sfn.GetSubframe()
                                   << " slot = " << currentSlot.sfn.GetSlot());
@@ -4266,9 +4304,12 @@ index 57e4cf29..823cb4df 100644
 +                        const uint64_t curNorm = sfn.Normalize();
 +                        const uint64_t maxHist =
 +                            std::max<uint64_t>(2000u << sfn.GetNumerology(), 4000u);
-+                        m_dccTxSubchHistory.emplace_back(curNorm, currentSlot.slPsschSubChLength);
++                        m_dccTxSubchHistory.push_back(DccTxSubchRecord{
++                            curNorm,
++                            currentSlot.slPsschSubChLength,
++                            currentSlot.priority});
 +                        while (!m_dccTxSubchHistory.empty() &&
-+                               curNorm > m_dccTxSubchHistory.front().first + maxHist)
++                               curNorm > m_dccTxSubchHistory.front().slotNorm + maxHist)
 +                        {
 +                            m_dccTxSubchHistory.pop_front();
 +                        }
@@ -4411,15 +4452,15 @@ index 57e4cf29..823cb4df 100644
 -                        if (gaps.size() > 1)
 +                        NrSlSciF2aHeader::CoopInfo coop;
 +                        if (relaying)
-+                        {
-+                            coop.relayedFromRnti = currentGrant.relayedFromRnti;
-+                        }
-+                        else if (currentGrant.helperId != 0)
                          {
 -                            sciF1a.SetGapReTx2(gaps.at(1));
 -                            NS_ASSERT_MSG(gaps.at(0) < gaps.at(1),
 -                                          "Incorrect computation of ReTx slot gaps");
 -                            sciF1a.SetIndexStartSbChReTx2(sbChIndex.at(1));
++                            coop.relayedFromRnti = currentGrant.relayedFromRnti;
++                        }
++                        else if (currentGrant.helperId != 0)
++                        {
 +                            // later reserved slots handed to the helper (the current
 +                            // slot was already erased from itGrant)
 +                            coop.helperId = currentGrant.helperId;
@@ -4686,7 +4727,7 @@ index 57e4cf29..823cb4df 100644
                  }
              }
              else
-@@ -1317,6 +2541,141 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
+@@ -1317,6 +2551,141 @@ NrSlUeMac::DoNrSlSlotIndication(const SfnSf& sfn)
      }
  }
  
@@ -4828,7 +4869,7 @@ index 57e4cf29..823cb4df 100644
  std::vector<uint8_t>
  NrSlUeMac::ComputeGaps(const SfnSf& sfn,
                         std::set<SlGrantResource>::const_iterator it,
-@@ -1397,6 +2756,16 @@ void
+@@ -1397,6 +2766,16 @@ void
  NrSlUeMac::DoTransmitNrSlRlcPdu(const NrSlMacSapProvider::NrSlRlcPduParameters& params)
  {
      NS_LOG_FUNCTION(this << +params.lcid << +params.harqProcessId);
@@ -4845,7 +4886,7 @@ index 57e4cf29..823cb4df 100644
      LteRadioBearerTag bearerTag(params.rnti, params.lcid, 0);
      params.pdu->AddPacketTag(bearerTag);
      NS_LOG_DEBUG("Adding packet in HARQ buffer for HARQ id "
-@@ -1737,17 +3106,517 @@ NrSlUeMac::EnableSensing(bool enableSensing)
+@@ -1737,15 +3116,537 @@ NrSlUeMac::EnableSensing(bool enableSensing)
      m_enableSensing = enableSensing;
  }
  
@@ -4873,12 +4914,6 @@ index 57e4cf29..823cb4df 100644
  {
 -    NS_LOG_FUNCTION(this << sendingNodeId << harqInfo.m_rnti);
 -    if (harqInfo.m_txRnti == GetRnti() && harqInfo.m_bwpIndex == GetBwpId())
--    {
--        // This HARQ is for us.  If this is a HARQ ACK, check whether to cancel
--        // a pending grant for retransmitting the associated TB.
--        bool transportBlockRemoved = m_nrSlHarq->RecvHarqFeedback(harqInfo);
--        if (harqInfo.IsReceivedOk())
--        {
 +    NS_LOG_FUNCTION(this << peer << excludeForSelection);
 +    NS_ABORT_MSG_IF(peer == this, "a UE cannot be its own sensing peer");
 +    m_sensingPeer = peer;
@@ -4927,7 +4962,10 @@ index 57e4cf29..823cb4df 100644
 +{
 +    auto itGrants = m_slGrants.find(dstL2Id);
 +    if (itGrants == m_slGrants.end())
-+    {
+     {
+-        // This HARQ is for us.  If this is a HARQ ACK, check whether to cancel
+-        // a pending grant for retransmitting the associated TB.
+-        bool transportBlockRemoved = m_nrSlHarq->RecvHarqFeedback(harqInfo);
 +        return false;
 +    }
 +    for (const auto& grant : itGrants->second)
@@ -5188,7 +5226,10 @@ index 57e4cf29..823cb4df 100644
 +}
 +
 +double
-+NrSlUeMac::GetCurrentSlCr(uint64_t evalSlotNorm, uint8_t numerology, uint16_t pendingSubch) const
++NrSlUeMac::GetCurrentSlCr(uint64_t evalSlotNorm,
++                          uint8_t numerology,
++                          uint16_t pendingSubch,
++                          uint8_t ownPriority) const
 +{
 +    const uint16_t totalSubCh = GetTotalSubCh();
 +    if (totalSubCh == 0)
@@ -5201,20 +5242,39 @@ index 57e4cf29..823cb4df 100644
 +    const uint64_t b = m_dccCrWindowFutureSlots;
 +    const uint64_t denomSlots = a + b + 1u;
 +    const uint64_t winStart = (evalSlotNorm >= a) ? (evalSlotNorm - a) : 0;
++    const bool filterByPrio = (m_enablePerPriorityDccCrLimit && ownPriority > 0);
 +    uint64_t usedSubch = pendingSubch;
 +    for (const auto& entry : m_dccTxSubchHistory)
 +    {
-+        if (entry.first >= winStart && entry.first < evalSlotNorm)
++        if (entry.slotNorm >= winStart && entry.slotNorm < evalSlotNorm)
 +        {
-+            usedSubch += entry.second;
++            if (filterByPrio && entry.priority != ownPriority &&
++                !IsHigherPriority(entry.priority, ownPriority))
++            {
++                continue;
++            }
++            usedSubch += entry.subch;
 +        }
 +    }
 +    return static_cast<double>(usedSubch) / static_cast<double>(denomSlots * totalSubCh);
 +}
 +
 +double
-+NrSlUeMac::GetDccCrLimit(double cbr) const
++NrSlUeMac::GetDccCrLimit(double cbr, uint8_t ownPriority) const
 +{
++    // TS 38.215/38.214 per-priority tiered CR_limit(k, CBR): high-priority DENM (> prio 4)
++    if (m_enablePerPriorityDccCrLimit && ownPriority > 0 && IsHigherPriority(ownPriority, 4))
++    {
++        if (cbr <= 0.800)
++        {
++            return 1.0;
++        }
++        if (cbr <= 0.875)
++        {
++            return 3.0e-3;
++        }
++        return 2.0e-3;
++    }
 +    // 3GPP R1-1611594 / Mansouri et al. (WONS 2019) Table III
 +    if (cbr <= 0.650)
 +    {
@@ -5367,12 +5427,10 @@ index 57e4cf29..823cb4df 100644
 +        // This HARQ is for us.  If this is a HARQ ACK, check whether to cancel
 +        // a pending grant for retransmitting the associated TB.
 +        bool transportBlockRemoved = m_nrSlHarq->RecvHarqFeedback(harqInfo);
-+        if (harqInfo.IsReceivedOk())
-+        {
+         if (harqInfo.IsReceivedOk())
+         {
              // Look for the std::deque of NrSlGrant objects corresponding to
-             // this dstL2Id
-             auto itNrSlGrantMap = m_slGrants.find(harqInfo.m_dstL2Id);
-@@ -1860,23 +3729,736 @@ NrSlUeMac::GetResourcePercentage() const
+@@ -1860,23 +3761,739 @@ NrSlUeMac::GetResourcePercentage() const
  }
  
  void
@@ -6006,8 +6064,11 @@ index 57e4cf29..823cb4df 100644
 +    const uint64_t nOffset = static_cast<uint64_t>(2u << sfn.GetNumerology());
 +    const uint64_t evalNorm = (sfn.Normalize() > nOffset) ? (sfn.Normalize() - nOffset) : 0;
 +    cbrOut = GetEffectiveSlCbr(sfn);
-+    crLimOut = GetDccCrLimit(cbrOut);
-+    crOut = GetCurrentSlCr(evalNorm, sfn.GetNumerology(), targetSlot.slPsschSubChLength);
++    crLimOut = GetDccCrLimit(cbrOut, targetSlot.priority);
++    crOut = GetCurrentSlCr(evalNorm,
++                           sfn.GetNumerology(),
++                           targetSlot.slPsschSubChLength,
++                           targetSlot.priority);
 +    return (crOut > crLimOut);
 +}
 +
@@ -6124,7 +6185,7 @@ index 57e4cf29..823cb4df 100644
  
  std::ostream&
 diff --git a/model/nr-sl-ue-mac.h b/model/nr-sl-ue-mac.h
-index 9562ebd0..6c02a3c9 100644
+index 9562ebd0..01d219c1 100644
 --- a/model/nr-sl-ue-mac.h
 +++ b/model/nr-sl-ue-mac.h
 @@ -8,21 +8,31 @@
@@ -6486,7 +6547,7 @@ index 9562ebd0..6c02a3c9 100644
      /**
       * \brief Get the reservation period in slots
       *
-@@ -403,6 +710,170 @@ class NrSlUeMac : public NrUeMac
+@@ -403,6 +710,176 @@ class NrSlUeMac : public NrUeMac
      std::list<SlResourceInfo> GetCandidateResources(const SfnSf& sfn,
                                                      const NrSlTransmissionParams& params);
  
@@ -6600,12 +6661,18 @@ index 9562ebd0..6c02a3c9 100644
 +    double GetCurrentSlCbr(uint64_t evalSlotNorm, uint8_t numerology) const;
 +    /**
 +     * \brief Compute local SL-CR over [evalSlotNorm - a, evalSlotNorm + b] (TS 38.215 cl. 5.1.26)
++     *
++     * When EnablePerPriorityDccCrLimit is true and ownPriority > 0, accumulates only
++     * transmissions with priority >= ownPriority (honor HigherPriorityValueIsHigher).
 +     */
-+    double GetCurrentSlCr(uint64_t evalSlotNorm, uint8_t numerology, uint16_t pendingSubch) const;
++    double GetCurrentSlCr(uint64_t evalSlotNorm,
++                          uint8_t numerology,
++                          uint16_t pendingSubch,
++                          uint8_t ownPriority = 0) const;
 +    /**
 +     * \brief Map SL-CBR to CR_limit (TS 38.214 cl. 8.1.6 / Mansouri 2019 Table III)
 +     */
-+    double GetDccCrLimit(double cbr) const;
++    double GetDccCrLimit(double cbr, uint8_t ownPriority = 0) const;
 +    bool GetEnableDcc() const;
 +    uint8_t GetDccDropMode() const;
 +    uint32_t GetDccEarlyLeadSlots() const;
@@ -6657,7 +6724,7 @@ index 9562ebd0..6c02a3c9 100644
    protected:
      // Inherited
      void DoDispose() override;
-@@ -655,7 +1126,20 @@ class NrSlUeMac : public NrUeMac
+@@ -655,7 +1132,20 @@ class NrSlUeMac : public NrUeMac
                                                           Time slotPeriod,
                                                           uint16_t resvPeriodSlots,
                                                           uint16_t t1,
@@ -6679,7 +6746,7 @@ index 9562ebd0..6c02a3c9 100644
  
      /**
       * Private, internal (const) method invoked by public
-@@ -687,6 +1171,84 @@ class NrSlUeMac : public NrUeMac
+@@ -687,6 +1177,84 @@ class NrSlUeMac : public NrUeMac
          const std::list<SensingData>& sensingData,
          const std::list<SfnSf>& transmitHistory) const;
  
@@ -6764,7 +6831,7 @@ index 9562ebd0..6c02a3c9 100644
      /**
       * \brief Check if subchannels ranges in two resources overlap
       * \param firstStart Starting subchannel index of first resource
-@@ -785,6 +1347,11 @@ class NrSlUeMac : public NrUeMac
+@@ -785,6 +1353,11 @@ class NrSlUeMac : public NrUeMac
       * \note This utility function could possibly be moved to SfnSf
       */
      uint16_t TimeToSlots(const SfnSf& sfn, Time timeVal) const;
@@ -6776,7 +6843,7 @@ index 9562ebd0..6c02a3c9 100644
  
      std::map<SidelinkLcIdentifier, SlLcInfoUeMac>
          m_nrSlLcInfoMap; //!< Sidelink logical channel info map
-@@ -808,6 +1375,57 @@ class NrSlUeMac : public NrUeMac
+@@ -808,6 +1381,57 @@ class NrSlUeMac : public NrUeMac
      std::unordered_set<uint32_t>
          m_sidelinkRxDestinations; //!< vector holding Sidelink communication destinations for
                                    //!< reception
@@ -6834,13 +6901,14 @@ index 9562ebd0..6c02a3c9 100644
      bool m_enableSensing{false};  //!< Flag to enable NR Sidelink resource selection based on
                                    //!< sensing; otherwise, use random selection
      uint8_t m_minTimeGapProcessing{
-@@ -831,6 +1449,32 @@ class NrSlUeMac : public NrUeMac
+@@ -831,6 +1455,39 @@ class NrSlUeMac : public NrUeMac
      Ptr<NrSlUeMacHarq> m_nrSlHarq;                //!< Pointer to the NR SL UE MAC HARQ object
      Ptr<NrSlUeMacScheduler> m_nrSlUeMacScheduler; //!< Pointer to the NR SL UE MAC scheduler
      uint32_t m_srcL2Id{std::numeric_limits<uint32_t>::max()}; //!< The NR Sidelink Source L2 id;
 +    bool m_useTxRntiAsRxSrcL2Id{false}; //!< Key RX SL bearers by TX RNTI instead of 8-bit SCI-2A srcId
 +    bool m_enableCbrMeasurement{false}; //!< Measure TS 38.215 SL-CBR / SL-CR
 +    bool m_enableDcc{false};            //!< Enable TS 38.214 cl. 8.1.6 packet-drop DCC
++    bool m_enablePerPriorityDccCrLimit{false}; //!< TS 38.215/38.214 cumulative CR(k) & tiered CR_limit(k, CBR)
 +    double m_dccCbrRssiThresholdDbm{-94.0}; //!< SL-RSSI busy threshold for SL-CBR (dBm)
 +    uint32_t m_dccCbrWindowSlots{0};    //!< 0 = auto 100 << mu slots (100 ms)
 +    uint32_t m_dccCrWindowPastSlots{0}; //!< 0 = auto (1000 << mu) - 1 slots (1000 ms)
@@ -6858,16 +6926,22 @@ index 9562ebd0..6c02a3c9 100644
 +        bool fullGrantRelease{false};
 +    };
 +    std::vector<CancelledReservation> m_cancelledReservations; //!< Received PSFCH slot cancellations
++    struct DccTxSubchRecord
++    {
++        uint64_t slotNorm{0};
++        uint16_t subch{0};
++        uint8_t priority{0};
++    };
 +    std::deque<std::pair<uint64_t, uint16_t>> m_dccBusySubchHistory; //!< (slotNorm, busySubchCount)
 +    std::deque<uint64_t> m_dccTxSlotHistory;                         //!< own TX slots for HD exclusion
-+    std::deque<std::pair<uint64_t, uint16_t>> m_dccTxSubchHistory;   //!< (slotNorm, txSubchCount)
++    std::deque<DccTxSubchRecord> m_dccTxSubchHistory;                //!< own TX (slotNorm, subch, prio)
 +    TracedCallback<uint16_t, uint64_t, double, double, double, bool> m_slCbrTrace; //!< (rnti, slot, cbr, cr, crLimit, dropped)
 +    TracedCallback<uint16_t, uint64_t, uint16_t, uint16_t, bool> m_slDccDropTrace; //!< (rnti, slot, subChStart, subChLen, forcedRcZero)
 +    TracedCallback<uint16_t, uint64_t, uint64_t, uint16_t, uint16_t> m_slPsfchCancelTxTrace; //!< (txRnti, txSlot, cancelledSlot, sbStart, sbLen)
      bool m_nrSlMacPduTxed{false};         //!< Flag to indicate the TX of SL MAC PDU to PHY
      std::list<SensingData> m_sensingData; //!< List to store sensing data
      int m_thresRsrp{
-@@ -870,6 +1514,31 @@ class NrSlUeMac : public NrUeMac
+@@ -870,6 +1527,31 @@ class NrSlUeMac : public NrUeMac
                     const std::list<SensingData>&,
                     const std::list<SfnSf>&>
          m_tracedSensingAlgorithm;
@@ -8117,10 +8191,10 @@ index 8d216923..98ec720c 100644
       * \param pb The packet burst received
 diff --git a/test/nr-sl-re-eval-preemption-test.cc b/test/nr-sl-re-eval-preemption-test.cc
 new file mode 100644
-index 00000000..86e9be32
+index 00000000..d78b4bfd
 --- /dev/null
 +++ b/test/nr-sl-re-eval-preemption-test.cc
-@@ -0,0 +1,1857 @@
+@@ -0,0 +1,1936 @@
 +/* -*-  Mode: C++; c-file-style: "gnu"; indent-tabs-mode:nil; -*- */
 +
 +#include <ns3/boolean.h>
@@ -9955,6 +10029,84 @@ index 00000000..86e9be32
 +    Simulator::Destroy();
 +}
 +
++// ---------------------------------------------------------------------------
++// Test 14: Per-Priority Cumulative SL-CR & Tiered CR_limit(k, CBR)
++// ---------------------------------------------------------------------------
++class NrSlPerPriorityDccCrLimitTestCase : public TestCase
++{
++  public:
++    NrSlPerPriorityDccCrLimitTestCase()
++        : TestCase("Per-priority cumulative SL-CR and tiered CR_limit(k, CBR)")
++    {
++    }
++
++  private:
++    void DoRun() override;
++};
++
++void
++NrSlPerPriorityDccCrLimitTestCase::DoRun()
++{
++    WiredSlNode live = CreateWiredSlNode(0 /*mu=0, 1ms/slot*/, 3 /*subch*/, 0 /*psfch*/, 1);
++    live.mac->SetAttribute("EnableCbrMeasurement", BooleanValue(true));
++    live.mac->SetAttribute("EnableDcc", BooleanValue(true));
++    live.mac->SetAttribute("EnablePerPriorityDccCrLimit", BooleanValue(true));
++    live.mac->SetAttribute("HigherPriorityValueIsHigher", BooleanValue(true));
++    live.mac->SetAttribute("DccCrWindowPastSlots", UintegerValue(999));
++    live.mac->SetAttribute("DccCrWindowFutureSlots", UintegerValue(0));
++
++    // At CBR=0.74, low-prio CAM (prio=4) uses Mansouri Table III (1.3e-3),
++    // while high-prio DENM (prio=7 > 4) stays unrestricted up to CBR=0.80 (1.0).
++    NS_TEST_ASSERT_MSG_EQ_TOL(live.mac->GetDccCrLimit(0.74, 4),
++                              1.3e-3,
++                              1e-9,
++                              "Low-prio (4) CR_limit at CBR=0.74 must be 1.3e-3");
++    NS_TEST_ASSERT_MSG_EQ_TOL(live.mac->GetDccCrLimit(0.74, 7),
++                              1.0,
++                              1e-9,
++                              "High-prio (7) CR_limit at CBR=0.74 must be 1.0");
++    NS_TEST_ASSERT_MSG_EQ_TOL(live.mac->GetDccCrLimit(0.85, 7),
++                              3.0e-3,
++                              1e-9,
++                              "High-prio (7) CR_limit at CBR=0.85 must be 3.0e-3");
++    NS_TEST_ASSERT_MSG_EQ_TOL(live.mac->GetDccCrLimit(0.90, 7),
++                              2.0e-3,
++                              1e-9,
++                              "High-prio (7) CR_limit at CBR=0.90 must be 2.0e-3");
++
++    // Populate two real TX records via full MAC+Scheduler pipeline:
++    // LC 4 (dst=254, prio=4) and LC 5 (dst=253, prio=7)
++    live.mac->SetAttribute("EnableDcc", BooleanValue(false)); // allow both TXs into history cleanly
++    AddSpsLc(live, 4, 254, 4 /*low prio CAM*/, MilliSeconds(100), false);
++    AddSpsLc(live, 5, 253, 7 /*high prio DENM*/, MilliSeconds(100), false);
++
++    SfnSf cur{2, 0, 0, 0}; // norm = 200 at mu=0 (10 slots/frame)
++    live.rlcUser->EnqueuePdu(10, 4, 100, 254, 150);
++    for (int step = 0; step < 30 && live.slPhySap->sentDataSlots.size() < 1; ++step)
++    {
++        AdvanceSlot(live, cur.GetFutureSfnSf(step));
++    }
++    NS_TEST_ASSERT_MSG_EQ(live.slPhySap->sentDataSlots.size(), 1, "Low-prio TX must complete");
++
++    const uint64_t nextStart = live.slPhySap->sentDataSlots.back().first.Normalize() + 5;
++    live.rlcUser->EnqueuePdu(10, 5, 100, 253, 150);
++    for (uint64_t step = 0; step < 30 && live.slPhySap->sentDataSlots.size() < 2; ++step)
++    {
++        AdvanceSlot(live, SfnSf(0, 0, 0, 0).GetFutureSfnSf(nextStart + step));
++    }
++    NS_TEST_ASSERT_MSG_EQ(live.slPhySap->sentDataSlots.size(), 2, "High-prio TX must complete");
++
++    const uint64_t checkNorm = live.slPhySap->sentDataSlots.back().first.Normalize() + 2;
++    // CR(7) includes ONLY prio=7 TX (1 / 3000)
++    // CR(4) includes BOTH prio=4 and prio=7 TX (2 / 3000)
++    const double crHigh = live.mac->GetCurrentSlCr(checkNorm, 0, 0, 7);
++    const double crLow = live.mac->GetCurrentSlCr(checkNorm, 0, 0, 4);
++    NS_TEST_ASSERT_MSG_EQ_TOL(crHigh, 1.0 / 3000.0, 1e-9, "CR(7) excludes lower-prio (4) TXs");
++    NS_TEST_ASSERT_MSG_EQ_TOL(crLow, 2.0 / 3000.0, 1e-9, "CR(4) accumulates >=4 (both 4 and 7)");
++
++    Simulator::Destroy();
++}
++
 +class NrSlReEvalPreEmptionTestSuite : public TestSuite
 +{
 +  public:
@@ -9974,6 +10126,7 @@ index 00000000..86e9be32
 +        AddTestCase(new NrSlOverlappingSameHarqPublishedUpdateTestCase(), Duration::QUICK);
 +        AddTestCase(new NrSlDccCbrCrPacketDropTestCase(), Duration::QUICK);
 +        AddTestCase(new NrSlPsfchEarlyCancelUnexcludeTestCase(), Duration::QUICK);
++        AddTestCase(new NrSlPerPriorityDccCrLimitTestCase(), Duration::QUICK);
 +    }
 +};
 +

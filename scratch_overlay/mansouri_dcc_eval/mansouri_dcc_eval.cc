@@ -121,12 +121,93 @@ struct TxRecord
 {
     uint16_t txRnti{0};
     uint32_t txNodeIdx{0};
+    uint32_t dstL2Id{254};
     uint64_t absSlot{0};
     uint16_t subChStart{0};
     uint16_t subChLen{1};
     double txTimeSec{0.0};
     std::vector<std::pair<uint32_t, double>> expectedRx; // (rxNodeIdx, distM)
     std::unordered_set<uint32_t> decodedRx;
+};
+
+/**
+ * Aperiodic DENM burst generator: transmits dynamic packets with exponential
+ * inter-arrival times (clamped to [minIntervalMs, maxIntervalMs]) between
+ * Application::StartTime and Application::StopTime.
+ */
+class DenmBurstApp : public Application
+{
+  public:
+    void Setup(Address peer,
+               uint32_t pktSizeBytes,
+               double meanIntervalMs,
+               double minIntervalMs,
+               double maxIntervalMs,
+               int64_t streamBase)
+    {
+        m_peer = peer;
+        m_pktSize = pktSizeBytes;
+        m_meanMs = meanIntervalMs;
+        m_minMs = minIntervalMs;
+        m_maxMs = maxIntervalMs;
+        m_streamBase = streamBase;
+    }
+
+  private:
+    void DoDispose() override
+    {
+        m_socket = nullptr;
+        Application::DoDispose();
+    }
+
+    void StartApplication() override
+    {
+        if (!m_socket)
+        {
+            m_socket = Socket::CreateSocket(GetNode(), UdpSocketFactory::GetTypeId());
+            m_socket->Connect(m_peer);
+        }
+        m_initRv = CreateObject<UniformRandomVariable>();
+        m_initRv->SetStream(m_streamBase);
+        m_expRv = CreateObject<ExponentialRandomVariable>();
+        m_expRv->SetAttribute("Mean", DoubleValue(m_meanMs));
+        m_expRv->SetAttribute("Bound", DoubleValue(m_maxMs));
+        m_expRv->SetStream(m_streamBase + 1000);
+        const double delayMs = m_initRv->GetValue(0.0, m_meanMs);
+        m_sendEvent = Simulator::Schedule(MilliSeconds(delayMs), &DenmBurstApp::SendPacket, this);
+    }
+
+    void StopApplication() override
+    {
+        Simulator::Cancel(m_sendEvent);
+        if (m_socket)
+        {
+            m_socket->Close();
+        }
+    }
+
+    void SendPacket()
+    {
+        if (!m_socket)
+        {
+            return;
+        }
+        m_socket->Send(Create<Packet>(m_pktSize));
+        double nextMs = m_expRv->GetValue();
+        nextMs = std::max(m_minMs, std::min(m_maxMs, nextMs));
+        m_sendEvent = Simulator::Schedule(MilliSeconds(nextMs), &DenmBurstApp::SendPacket, this);
+    }
+
+    Ptr<Socket> m_socket;
+    Address m_peer;
+    uint32_t m_pktSize{190};
+    double m_meanMs{100.0};
+    double m_minMs{20.0};
+    double m_maxMs{300.0};
+    int64_t m_streamBase{5000};
+    Ptr<UniformRandomVariable> m_initRv;
+    Ptr<ExponentialRandomVariable> m_expRv;
+    EventId m_sendEvent;
 };
 
 struct DistBinStats
@@ -166,15 +247,26 @@ class MansouriCollector
     uint64_t rriSlots{100};
     uint32_t numBins{24};
     uint32_t probeNodeIdx{0};
+    uint32_t camDstL2Id{254};
+    uint32_t denmDstL2Id{253};
+    bool enableDenm{false};
+    double denmStartSec{4.0};
+    double denmEndSec{8.0};
     NodeContainer ueNodes;
     std::unordered_map<uint16_t, uint32_t> rntiToNodeIdx;
     std::unordered_map<uint64_t, std::vector<TxRecord>> txBySlot; // key: absSlot
     std::unordered_map<uint32_t, std::vector<std::pair<uint64_t, uint16_t>>> txHistoryByNode; // node -> (slot, sbStart)
     std::vector<DccDropEvent> dccDrops;
     std::vector<DistBinStats> bins;
+    std::vector<DistBinStats> camBins;
+    std::vector<DistBinStats> camBurstBins;
+    std::vector<DistBinStats> denmBins;
     std::vector<CbrSample> probeCbrSamples;
     std::map<uint64_t, std::pair<double, uint32_t>> meanCbrBySlot; // slot -> (sumCbr, count)
     uint64_t totalTxInMeas{0};
+    uint64_t camTxInMeas{0};
+    uint64_t denmTxInMeas{0};
+    uint64_t denmReclaimedDrops{0};
     uint64_t totalDccDropsInMeas{0};
     uint64_t reevalTriggersInMeas{0};
     uint64_t reevalReplacedInMeas{0};
@@ -356,6 +448,9 @@ class MansouriCollector
     {
         numBins = static_cast<uint32_t>(std::ceil(maxDistM / binWidthM));
         bins.assign(numBins, DistBinStats{});
+        camBins.assign(numBins, DistBinStats{});
+        camBurstBins.assign(numBins, DistBinStats{});
+        denmBins.assign(numBins, DistBinStats{});
     }
 
     void OnPsschTx(uint32_t txIdx, SlPsschUeMacStatParameters params)
@@ -367,8 +462,9 @@ class MansouriCollector
         const uint16_t subChLen =
             (params.subChannelSize > 0) ? (params.rbLength / params.subChannelSize) : 1;
         lastTxAbsSlotByNode[txIdx] = absSlot;
-        // Record TX history starting 1 RRI before measStart so first drops know if prev period announced
-        if (tSec >= std::max(0.0, measStartSec - 0.5) && tSec <= measEndSec)
+        // Record CAM SPS TX history only so dynamic DENMs do not distort prevAnnounced checks
+        if (params.dstL2Id == camDstL2Id &&
+            tSec >= std::max(0.0, measStartSec - 0.5) && tSec <= measEndSec)
         {
             txHistoryByNode[txIdx].emplace_back(absSlot, subChStart);
         }
@@ -386,6 +482,7 @@ class MansouriCollector
         TxRecord rec;
         rec.txRnti = params.rnti;
         rec.txNodeIdx = txIdx;
+        rec.dstL2Id = params.dstL2Id;
         rec.absSlot = absSlot;
         rec.subChStart = subChStart;
         rec.subChLen = subChLen;
@@ -410,6 +507,14 @@ class MansouriCollector
         }
         txBySlot[absSlot].push_back(std::move(rec));
         ++totalTxInMeas;
+        if (params.dstL2Id == denmDstL2Id)
+        {
+            ++denmTxInMeas;
+        }
+        else
+        {
+            ++camTxInMeas;
+        }
     }
 
     void OnPsschRx(uint32_t rxNodeIdx, SlRxDataPacketTraceParams params)
@@ -434,7 +539,8 @@ class MansouriCollector
             }
             for (auto& rec : itSlot->second)
             {
-                if (rec.txRnti == params.m_txRnti)
+                if (rec.txRnti == params.m_txRnti &&
+                    (params.m_dstL2Id == 0 || rec.dstL2Id == params.m_dstL2Id))
                 {
                     rec.decodedRx.insert(rxNodeIdx);
                     return;
@@ -501,6 +607,27 @@ class MansouriCollector
                         break;
                     }
                 }
+                auto accum = [&](std::vector<DistBinStats>& targetBins,
+                                 uint32_t b,
+                                 bool decoded,
+                                 bool collided) {
+                    targetBins[b].expectedPairs++;
+                    if (decoded)
+                    {
+                        targetBins[b].decodedPairs++;
+                    }
+                    else if (collided)
+                    {
+                        targetBins[b].collisionLostPairs++;
+                    }
+                    else
+                    {
+                        targetBins[b].outageLostPairs++;
+                    }
+                };
+                const bool isDenm = (tx.dstL2Id == denmDstL2Id);
+                const bool inBurst =
+                    (enableDenm && tx.txTimeSec >= denmStartSec && tx.txTimeSec <= denmEndSec);
                 for (const auto& rxEntry : tx.expectedRx)
                 {
                     const uint32_t rxIdx = rxEntry.first;
@@ -510,18 +637,20 @@ class MansouriCollector
                     {
                         b = numBins - 1;
                     }
-                    bins[b].expectedPairs++;
-                    if (tx.decodedRx.count(rxIdx))
+                    const bool decoded = (tx.decodedRx.count(rxIdx) > 0);
+                    const bool collided = (txNodesInSlot.count(rxIdx) > 0) || hasCoChannelInterferer;
+                    accum(bins, b, decoded, collided);
+                    if (isDenm)
                     {
-                        bins[b].decodedPairs++;
-                    }
-                    else if (txNodesInSlot.count(rxIdx) || hasCoChannelInterferer)
-                    {
-                        bins[b].collisionLostPairs++;
+                        accum(denmBins, b, decoded, collided);
                     }
                     else
                     {
-                        bins[b].outageLostPairs++;
+                        accum(camBins, b, decoded, collided);
+                        if (inBurst)
+                        {
+                            accum(camBurstBins, b, decoded, collided);
+                        }
                     }
                 }
             }
@@ -543,7 +672,11 @@ class MansouriCollector
             });
         }
 
-        auto hasTxOverlapAt = [&](uint64_t slot, uint16_t sbStart, uint16_t sbLen, uint32_t excludeNode) {
+        auto hasTxOverlapAt = [&](uint64_t slot,
+                                  uint16_t sbStart,
+                                  uint16_t sbLen,
+                                  uint32_t excludeNode,
+                                  uint32_t filterDstL2Id = 0) {
             auto itS = txBySlot.find(slot);
             if (itS == txBySlot.end())
             {
@@ -552,6 +685,10 @@ class MansouriCollector
             for (const auto& tx : itS->second)
             {
                 if (tx.txNodeIdx == excludeNode)
+                {
+                    continue;
+                }
+                if (filterDstL2Id != 0 && tx.dstL2Id != filterDstL2Id)
                 {
                     continue;
                 }
@@ -573,6 +710,15 @@ class MansouriCollector
                 if (!hasTxOverlapAt(drop.absSlot, drop.subChStart, drop.subChLen, drop.nodeIdx))
                 {
                     ++ghostWastedSlots;
+                }
+                else if (enableDenm &&
+                         hasTxOverlapAt(drop.absSlot,
+                                        drop.subChStart,
+                                        drop.subChLen,
+                                        drop.nodeIdx,
+                                        denmDstL2Id))
+                {
+                    ++denmReclaimedDrops;
                 }
             }
             if (hasTxOverlapAt(drop.absSlot + rriSlots, drop.subChStart, drop.subChLen, drop.nodeIdx))
@@ -620,6 +766,10 @@ class MansouriCollector
                 else
                 {
                     const TxRecord* nextTx = nodeTxs[ti++];
+                    if (nextTx->dstL2Id != camDstL2Id)
+                    {
+                        continue;
+                    }
                     if (!hasPendingDrop)
                     {
                         continue;
@@ -682,6 +832,17 @@ main(int argc, char* argv[])
     bool enableReEval = false;
     bool enablePreEmpt = false;
     bool reEvalShiftChain = false;
+    bool enableDenm = false;
+    double denmStartMs = 4000.0;
+    double denmDurationMs = 4000.0;
+    double denmUeFraction = 0.20;
+    double denmMeanIntervalMs = 100.0;
+    uint32_t denmPacketSizeBytes = 190;
+    uint32_t denmPriority = 7;
+    double denmPdbMs = 20.0;
+    bool enablePerPrioRsrp = false;
+    int perPrioRsrpStepDb = 3;
+    bool enablePerPrioDcc = false;
     double cbrRssiThresDbm = -94.0;
     double rsrpThresDbm = -110.0;
     double txPowerDbm = 23.0;
@@ -710,6 +871,17 @@ main(int argc, char* argv[])
     cmd.AddValue("enableReEval", "Enable Mode 2 re-evaluation (TS 38.214 cl. 8.1.4)", enableReEval);
     cmd.AddValue("enablePreEmpt", "Enable Mode 2 pre-emption (TS 38.214 cl. 8.1.4)", enablePreEmpt);
     cmd.AddValue("reEvalShiftChain", "Shift remaining SPS chain on Pass-1 re-eval move", reEvalShiftChain);
+    cmd.AddValue("enableDenm", "Enable high-priority aperiodic DENM burst traffic", enableDenm);
+    cmd.AddValue("denmStartMs", "DENM burst start time (ms)", denmStartMs);
+    cmd.AddValue("denmDurationMs", "DENM burst active duration (ms)", denmDurationMs);
+    cmd.AddValue("denmUeFraction", "Fraction of UEs generating aperiodic DENMs", denmUeFraction);
+    cmd.AddValue("denmMeanIntervalMs", "Mean DENM exponential inter-arrival time (ms)", denmMeanIntervalMs);
+    cmd.AddValue("denmPacketSizeBytes", "DENM payload size (bytes)", denmPacketSizeBytes);
+    cmd.AddValue("denmPriority", "DENM L2 priority (larger = higher, CAM=4)", denmPriority);
+    cmd.AddValue("denmPdbMs", "DENM packet delay budget / dynamic T2 cap (ms)", denmPdbMs);
+    cmd.AddValue("enablePerPrioRsrp", "Enable 3GPP 8x8 per-priority SL-RSRP threshold list", enablePerPrioRsrp);
+    cmd.AddValue("perPrioRsrpStepDb", "dB step per priority delta in SlThresRsrpList", perPrioRsrpStepDb);
+    cmd.AddValue("enablePerPrioDcc", "Enable per-priority cumulative SL-CR & tiered CR_limit(k)", enablePerPrioDcc);
     cmd.AddValue("cbrRssiThresDbm", "SL-RSSI busy threshold for SL-CBR (dBm)", cbrRssiThresDbm);
     cmd.AddValue("rsrpThresDbm", "Initial SL-RSRP exclusion threshold (dBm)", rsrpThresDbm);
     cmd.AddValue("txPowerDbm", "UE TX power (dBm)", txPowerDbm);
@@ -814,6 +986,31 @@ main(int argc, char* argv[])
     nrHelper->SetUeMacAttribute("Tproc0", UintegerValue(1));
     nrHelper->SetUeMacAttribute("ActivePoolId", UintegerValue(0));
     nrHelper->SetUeMacAttribute("SlThresPsschRsrp", IntegerValue(static_cast<int>(rsrpThresDbm)));
+    nrHelper->SetUeMacAttribute("HigherPriorityValueIsHigher", BooleanValue(true));
+    if (enableDenm)
+    {
+        nrHelper->SetUeMacAttribute("SlDynExclusion", BooleanValue(true));
+        nrHelper->SetUeMacAttribute("SlProjectAnnounced", BooleanValue(true));
+    }
+    if (enablePerPrioRsrp)
+    {
+        const int baseDbm = static_cast<int>(std::llround(rsrpThresDbm));
+        std::ostringstream oss;
+        for (int rxP = 1; rxP <= 8; ++rxP)
+        {
+            for (int txP = 1; txP <= 8; ++txP)
+            {
+                if (rxP != 1 || txP != 1)
+                {
+                    oss << ",";
+                }
+                const int val = std::clamp(baseDbm + perPrioRsrpStepDb * (txP - rxP), -128, 0);
+                oss << val;
+            }
+        }
+        nrHelper->SetUeMacAttribute("SlThresRsrpList", StringValue(oss.str()));
+    }
+    nrHelper->SetUeMacAttribute("EnablePerPriorityDccCrLimit", BooleanValue(enablePerPrioDcc));
     nrHelper->SetUeMacAttribute("ResourcePercentage", UintegerValue(20));
     nrHelper->SetUeMacAttribute("EnableReEvaluation", BooleanValue(enableReEval));
     nrHelper->SetUeMacAttribute("EnablePreEmption", BooleanValue(enablePreEmpt));
@@ -965,10 +1162,70 @@ main(int argc, char* argv[])
         rxApp.Stop(Seconds(simTimeSec));
     }
 
+    const uint32_t denmDstL2Id = 253;
+    const double denmStartSec = denmStartMs * 1e-3;
+    const double denmEndSec = (denmStartMs + denmDurationMs) * 1e-3;
+    if (enableDenm)
+    {
+        const Ipv4Address denmGroupAddress4("225.0.0.2");
+        const uint16_t denmPort = 8001;
+
+        SidelinkInfo slDenmInfo;
+        slDenmInfo.m_castType = SidelinkInfo::CastType::Broadcast;
+        slDenmInfo.m_dstL2Id = denmDstL2Id;
+        slDenmInfo.m_rri = MilliSeconds(0);
+        slDenmInfo.m_dynamic = true;
+        slDenmInfo.m_pdb = MilliSeconds(static_cast<uint64_t>(denmPdbMs));
+        slDenmInfo.m_harqEnabled = false;
+        slDenmInfo.m_priority = static_cast<uint8_t>(denmPriority);
+
+        Ptr<LteSlTft> tftDenm = Create<LteSlTft>(LteSlTft::Direction::BIDIRECTIONAL,
+                                                 denmGroupAddress4,
+                                                 denmPort,
+                                                 slDenmInfo);
+        nrSlHelper->ActivateNrSlBearer(Seconds(0.1), ueNetDev, tftDenm);
+
+        uint32_t denmRank = 0;
+        const uint32_t targetDenmUes =
+            static_cast<uint32_t>(std::llround(static_cast<double>(numUEs) * denmUeFraction));
+        for (uint32_t u = 0; u < numUEs; ++u)
+        {
+            PacketSinkHelper denmSink("ns3::UdpSocketFactory",
+                                      InetSocketAddress(Ipv4Address::GetAny(), denmPort));
+            ApplicationContainer denmRxApp = denmSink.Install(ueNodes.Get(u));
+            denmRxApp.Start(Seconds(0.2));
+            denmRxApp.Stop(Seconds(simTimeSec));
+
+            const uint32_t curB =
+                static_cast<uint32_t>(std::floor(static_cast<double>(u + 1) * denmUeFraction + 1e-9));
+            const uint32_t prevB =
+                static_cast<uint32_t>(std::floor(static_cast<double>(u) * denmUeFraction + 1e-9));
+            if (curB > prevB && denmRank < targetDenmUes)
+            {
+                Ptr<DenmBurstApp> app = CreateObject<DenmBurstApp>();
+                app->Setup(InetSocketAddress(denmGroupAddress4, denmPort),
+                           denmPacketSizeBytes,
+                           denmMeanIntervalMs,
+                           20.0,
+                           300.0,
+                           5000 + static_cast<int64_t>(seed) * 500 + denmRank);
+                app->SetStartTime(Seconds(denmStartSec));
+                app->SetStopTime(Seconds(denmEndSec));
+                ueNodes.Get(u)->AddApplication(app);
+                ++denmRank;
+            }
+        }
+    }
+
     // 4. Hook MAC TX, SpectrumPhy RX, and SL-CBR/DCC traces
     MansouriCollector collector;
     collector.measStartSec = measStartSec;
     collector.measEndSec = simTimeSec;
+    collector.camDstL2Id = dstL2Id;
+    collector.denmDstL2Id = denmDstL2Id;
+    collector.enableDenm = enableDenm;
+    collector.denmStartSec = denmStartSec;
+    collector.denmEndSec = denmEndSec;
     collector.rriSlots = static_cast<uint64_t>(std::llround(rriMs));
     collector.ueNodes = ueNodes;
     collector.probeNodeIdx = numUEs / 2;
@@ -1073,13 +1330,13 @@ main(int argc, char* argv[])
     collector.FinalizeBins();
     std::filesystem::create_directories(outDir);
 
-    {
-        std::ofstream f(outDir + "/" + runTag + "_bins.csv");
+    auto writeBinsCsv = [&](const std::string& path, const std::vector<DistBinStats>& vec) {
+        std::ofstream f(path);
         f << "dist_min_m,dist_max_m,dist_mid_m,expected_pairs,decoded_pairs,pdr,"
              "collision_lost_pairs,outage_lost_pairs,collision_ratio,outage_ratio\n";
         for (uint32_t b = 0; b < collector.numBins; ++b)
         {
-            const auto& st = collector.bins[b];
+            const auto& st = vec[b];
             const double dMin = b * collector.binWidthM;
             const double dMax = (b + 1) * collector.binWidthM;
             const double dMid = 0.5 * (dMin + dMax);
@@ -1098,6 +1355,14 @@ main(int argc, char* argv[])
               << st.collisionLostPairs << "," << st.outageLostPairs << "," << colR << "," << outR
               << "\n";
         }
+    };
+
+    writeBinsCsv(outDir + "/" + runTag + "_bins.csv", collector.bins);
+    if (enableDenm)
+    {
+        writeBinsCsv(outDir + "/" + runTag + "_cam_bins.csv", collector.camBins);
+        writeBinsCsv(outDir + "/" + runTag + "_cam_burst_bins.csv", collector.camBurstBins);
+        writeBinsCsv(outDir + "/" + runTag + "_denm_bins.csv", collector.denmBins);
     }
 
     {
@@ -1119,20 +1384,32 @@ main(int argc, char* argv[])
 
     double sumCbr = 0.0;
     uint32_t nCbr = 0;
+    double sumBurstCbr = 0.0;
+    uint32_t nBurstCbr = 0;
     for (const auto& kv : collector.meanCbrBySlot)
     {
         if (kv.first >= static_cast<uint64_t>(measStartSec * 1000.0) && kv.second.second > 0)
         {
-            sumCbr += kv.second.first / kv.second.second;
+            const double meanSlotCbr = kv.second.first / kv.second.second;
+            sumCbr += meanSlotCbr;
             ++nCbr;
+            if (enableDenm &&
+                kv.first >= static_cast<uint64_t>(std::llround(denmStartMs)) &&
+                kv.first <= static_cast<uint64_t>(std::llround(denmStartMs + denmDurationMs)))
+            {
+                sumBurstCbr += meanSlotCbr;
+                ++nBurstCbr;
+            }
         }
     }
     const double avgCbr = (nCbr > 0) ? (sumCbr / nCbr) : 0.0;
-    auto binPdr = [&](double distM) {
+    const double burstAvgCbr = (nBurstCbr > 0) ? (sumBurstCbr / nBurstCbr) : avgCbr;
+    auto binPdrOf = [&](const std::vector<DistBinStats>& vec, double distM) {
         uint32_t b = std::min(collector.numBins - 1, static_cast<uint32_t>(distM / collector.binWidthM));
-        const auto& st = collector.bins[b];
+        const auto& st = vec[b];
         return (st.expectedPairs > 0) ? (static_cast<double>(st.decodedPairs) / st.expectedPairs) : 0.0;
     };
+    auto binPdr = [&](double distM) { return binPdrOf(collector.bins, distM); };
 
     {
         std::ofstream f(outDir + "/" + runTag + "_summary.csv");
@@ -1141,7 +1418,10 @@ main(int argc, char* argv[])
              "slots_stolen_after_drop,post_drop_next_txs,post_drop_next_tx_collided,"
              "post_drop_next_tx_lost_pairs,resume_same_slot_txs,resume_same_slot_collided,"
              "resume_same_slot_lost_pairs,reeval_triggers,reeval_replaced,preempt_triggers,"
-             "preempt_replaced,psfch_cancel_tx,psfch_cancel_rx,avg_cbr,pdr_100m,pdr_200m,pdr_300m,pdr_400m\n";
+             "preempt_replaced,psfch_cancel_tx,psfch_cancel_rx,avg_cbr,pdr_100m,pdr_200m,pdr_300m,pdr_400m,"
+             "cam_tx,denm_tx,denm_reclaimed_drops,cam_pdr_100m,cam_pdr_200m,cam_pdr_300m,"
+             "cam_burst_pdr_100m,cam_burst_pdr_200m,cam_burst_pdr_300m,"
+             "denm_pdr_100m,denm_pdr_200m,denm_pdr_300m,burst_avg_cbr\n";
         f << runTag << "," << numUEs << "," << enableSensing << "," << enableDcc << ","
           << dccDropMode << "," << enableReEval << "," << enablePreEmpt << "," << simTimeSec << ","
           << collector.totalTxInMeas << "," << collector.totalDccDropsInMeas << ","
@@ -1154,14 +1434,23 @@ main(int argc, char* argv[])
           << collector.preemptTriggersInMeas << "," << collector.preemptReplacedInMeas << ","
           << collector.psfchCancelTxInMeas << "," << collector.psfchCancelRxInMeas << ","
           << std::fixed << std::setprecision(6) << avgCbr << "," << binPdr(100.0) << ","
-          << binPdr(200.0) << "," << binPdr(300.0) << "," << binPdr(400.0) << "\n";
+          << binPdr(200.0) << "," << binPdr(300.0) << "," << binPdr(400.0) << ","
+          << collector.camTxInMeas << "," << collector.denmTxInMeas << ","
+          << collector.denmReclaimedDrops << "," << binPdrOf(collector.camBins, 100.0) << ","
+          << binPdrOf(collector.camBins, 200.0) << "," << binPdrOf(collector.camBins, 300.0) << ","
+          << binPdrOf(collector.camBurstBins, 100.0) << "," << binPdrOf(collector.camBurstBins, 200.0) << ","
+          << binPdrOf(collector.camBurstBins, 300.0) << "," << binPdrOf(collector.denmBins, 100.0) << ","
+          << binPdrOf(collector.denmBins, 200.0) << "," << binPdrOf(collector.denmBins, 300.0) << ","
+          << burstAvgCbr << "\n";
     }
 
     std::cout << "SUMMARY " << runTag << ": UEs=" << numUEs << " dcc=" << enableDcc
               << " mode=" << dccDropMode << " reeval=" << enableReEval << " tx="
-              << collector.totalTxInMeas << " drops=" << collector.totalDccDropsInMeas
+              << collector.totalTxInMeas << " (cam=" << collector.camTxInMeas
+              << ", denm=" << collector.denmTxInMeas << ") drops=" << collector.totalDccDropsInMeas
               << " grants=" << collector.grantsCreatedInMeas
               << " ghost=" << collector.ghostWastedSlots << "/" << collector.dccAnnouncedDrops
+              << " (denmReclaim=" << collector.denmReclaimedDrops << ")"
               << " stolen=" << collector.slotsStolenAfterDrop
               << " postDropColl=" << collector.postDropNextTxCollided << "/"
               << collector.postDropNextTxs << " (sameSlot=" << collector.resumeSameSlotCollided
@@ -1172,7 +1461,18 @@ main(int argc, char* argv[])
               << " psfchCancel=" << collector.psfchCancelTxInMeas << "/"
               << collector.psfchCancelRxInMeas
               << " avgCBR=" << std::fixed
-              << std::setprecision(3) << avgCbr << " PDR@100/200/300m=" << binPdr(100.0) << "/"
-              << binPdr(200.0) << "/" << binPdr(300.0) << std::endl;
+              << std::setprecision(3) << avgCbr << " (burstCBR=" << burstAvgCbr << ")"
+              << " PDR@100/200/300m=" << binPdr(100.0) << "/"
+              << binPdr(200.0) << "/" << binPdr(300.0);
+    if (enableDenm)
+    {
+        std::cout << " DENM@100/200/300m=" << binPdrOf(collector.denmBins, 100.0) << "/"
+                  << binPdrOf(collector.denmBins, 200.0) << "/"
+                  << binPdrOf(collector.denmBins, 300.0)
+                  << " CAM_burst@100/200/300m=" << binPdrOf(collector.camBurstBins, 100.0) << "/"
+                  << binPdrOf(collector.camBurstBins, 200.0) << "/"
+                  << binPdrOf(collector.camBurstBins, 300.0);
+    }
+    std::cout << std::endl;
     return 0;
 }
